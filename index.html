@@ -1098,10 +1098,10 @@ async function doSignup(){
 }
 let TEACHER=false;
 function renderNav(){
-  if(accessMode()==="school"){ document.getElementById("nav").innerHTML=`<button data-g="home" onclick="go('home')">🏫 Class games</button>`; return; }
+  if(accessMode()==="school"){ document.getElementById("nav").innerHTML=`<button data-g="home" onclick="go('home')">🏫 Class games</button>`+(ADMIN?`<button data-g="admin" onclick="go('admin')">🛡️ Admin</button>`:""); return; }
   document.getElementById("nav").innerHTML=`<button data-g="home" onclick="go('home')">🏠 Home</button>`+(TEACHER?`<button data-g="host" onclick="go('host')">🎤 Host</button><button data-g="play" onclick="go('play')">▶ Play</button>`:`<button data-g="play" onclick="go(accessMode()==='all'?'join':'play')">▶ Play</button>`)+
     `<button data-g="create" onclick="go('create')">✏️ Create</button><button data-g="rooks" onclick="go('rooks')">🏰 Rooks</button><button data-g="trade" onclick="go('trade')">🔁 Trade</button><button data-g="hall" onclick="go('hall')">🏆 Hall</button>`+
-    (ADMIN?`<button onclick="go('admin')">🛡️ Admin</button>`:"");
+    (ADMIN?`<button data-g="admin" onclick="go('admin')">🛡️ Admin</button>`:"");
 }
 // never wait forever on the network: give up after ms and use the fallback
 const within=(p,ms,fallback)=>Promise.race([Promise.resolve(p).catch(()=>fallback),new Promise(r=>setTimeout(()=>r(fallback),ms))]);
@@ -1449,7 +1449,7 @@ function addDayOff(){
 function delDayOff(f,t){ SCHED.off=(SCHED.off||[]).filter(o=>!(o.from===f&&(o.to||"")===t)); saveSchedule(); }
 
 function go(p,arg){ if(!S) return; stopTimers(); G=null; leaveLive(); closeModal(); Music.stop();
-  { const am=accessMode(); if(am!==ACCESS){ ACCESS=am; renderNav(); } if(am==="school"){ schoolHome(); navOn("home"); window.scrollTo(0,0); return; } if(am==="home"&&p==="join") p="play"; }
+  { const am=accessMode(); if(am!==ACCESS){ ACCESS=am; renderNav(); } if(am==="school"&&!(p==="admin"&&ADMIN)){ schoolHome(); navOn("home"); window.scrollTo(0,0); return; } if(am==="home"&&p==="join") p="play"; }
   ({home,play,market,rooks,trade,create,join,host,hall,admin,news:newsPage})[p](arg); if(!['rooks','market','play','join'].includes(p)) navOn(p==='news'?'':p); window.scrollTo(0,0); }
 
 function home(){
