@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#e63940">
 <title>RedPup — Free Classroom Quiz Game | Outsmart, Outplay, Outscore</title>
@@ -104,6 +105,11 @@ window.RESET_URL = "https://redpup-reset.neilboyapati.workers.dev/";
   .chip{font:inherit;font-weight:600;border:2px solid var(--c);color:var(--c);background:#fff;border-radius:999px;padding:6px 14px;cursor:pointer;transition:all .15s}
   @media(hover:hover){.chip.on,.chip:hover{background:var(--c);color:#fff}}
   .sets{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+  .gbtn{background:#fff;color:#3c4043;border:2px solid #dadce0;box-shadow:0 4px 0 #c9cdd2;display:inline-flex;align-items:center;justify-content:center;gap:10px;width:100%}
+  .gbtn:hover{background:#f8f9fa}
+  .gbtn svg{flex:none}
+  .ordiv{display:flex;align-items:center;gap:10px;color:#7a6a6c;font-size:13px;margin:10px 0}
+  .ordiv::before,.ordiv::after{content:"";flex:1;height:1px;background:var(--line)}
   .setflag{background:none;border:0;font-size:18px;color:#b8a7a9;cursor:pointer;padding:4px 6px;border-radius:8px;align-self:flex-start}
   .setflag:hover{color:#e63940;background:#fde8e8}
   .pubsw{display:inline-flex;border:2px solid var(--line);border-radius:12px;overflow:hidden}
@@ -476,7 +482,20 @@ if (window.FB) {
     const email = n => n.toLowerCase() + "@redpup.game";
     const userDoc = uid => F.doc(db, "users", uid);
     window.FB = {
-      onAuth: cb => A.onAuthStateChanged(auth, u => cb(u ? { uid: u.uid, emailName: (u.email || "").split("@")[0] } : null)),
+      onAuth: cb => A.onAuthStateChanged(auth, u => cb(u ? { uid: u.uid, emailName: (u.email || "").split("@")[0], google: u.providerData.some(p => p.providerId === "google.com") } : null)),
+      // Google sign-in: a popup, or a full-page redirect if the browser blocks popups
+      async googleSignIn() {
+        const pr = new A.GoogleAuthProvider(); pr.setCustomParameters({ prompt: "select_account" });
+        try { await A.signInWithPopup(auth, pr); }
+        catch (e) { if (/popup-blocked|operation-not-supported-in-this-environment|web-storage-unsupported/.test(e.code || "")) return A.signInWithRedirect(auth, pr); throw e; }
+      },
+      async linkGoogle() { const pr = new A.GoogleAuthProvider(); pr.setCustomParameters({ prompt: "select_account" }); await A.linkWithPopup(auth.currentUser, pr); },
+      hasGoogle: () => !!auth.currentUser && auth.currentUser.providerData.some(p => p.providerId === "google.com"),
+      hasPassword: () => !!auth.currentUser && auth.currentUser.providerData.some(p => p.providerId === "password"),
+      async claimName(uid, name) {
+        try { await F.setDoc(F.doc(db, "usernames", name.toLowerCase()), { uid, name, created: F.serverTimestamp() }); }
+        catch (e) { throw { code: "taken" }; }
+      },
       async signUp(name, pw, realEmail) {
         // log-in email is their real email if they gave one, otherwise a hidden username@redpup.game
         const cred = await A.createUserWithEmailAndPassword(auth, realEmail || email(name), pw);
@@ -865,6 +884,7 @@ function boot(){ if(booted) return; booted=true;
         const banned=await within(FB.isBanned(UID),5000,false);
         if(banned) return bannedScreen();
         const bk=readBackup(); let needSave=false;
+        if(!d&&!(bk&&bk.s)&&u.google) return pickNameScreen();      // brand-new Google player: choose a username first
         if(!d&&bk&&bk.s){ d=bk.s; needSave=true; }                                   // remote missing -> restore this device's copy
         else if(d&&bk&&bk.s&&bk.dirty&&(bk.s.rev||0)===(d.rev||0)){ d=bk.s; needSave=true; } // unsaved changes from last visit
         S=normalize(d); if(!S.name) S.name=u.emailName||"Player";
@@ -934,6 +954,8 @@ function loginScreen(tab="in"){
       <div id="l_err" class="err"></div>
       <button id="l_go" class="btn red big" type="submit">${tab==="in"?"Log in":"Create account"}</button>
     </form>
+    <div class="ordiv"><span>or</span></div>
+    <button class="btn big gbtn" id="g_go" onclick="doGoogle()">${GLOGO}Continue with Google</button>
     <div class="row" style="gap:18px;margin:4px 0">${tab==="in"?`<a href="#" onclick="forgotScreen();return false" style="color:var(--red);font-weight:600">Forgot password?</a>`:""}<a href="#" onclick="giftCodeBox();return false" style="color:var(--red);font-weight:600">🎁 Have a gift code?</a></div>
     <p class="muted small">${tab==="in"?"New here? Click <b>Sign up</b> to make your free account.":"Your Rooks and tokens are saved to your account. If you add an email, you'll log in with your email."}</p>
     ${supportLine()}`}</div>`;
@@ -1015,9 +1037,13 @@ async function doReset(){
   catch(e){ f_msg.textContent=fbErr(e); f_go.disabled=false; }
 }
 function accountModal(){
-  const em=FB.currentEmail(), noEmail=isFakeEmail(em);
+  const em=FB.currentEmail(), noEmail=isFakeEmail(em), gg=!!(FB.hasGoogle&&FB.hasGoogle()), pw=!FB.hasPassword||FB.hasPassword();
+  if(gg&&!pw) return showModal(`<div style="font-size:48px">👤</div><h2>${esc(NAME())}</h2>${TEACHER?'<span class="badge">TEACHER</span>':""}
+    <p class="small" style="margin-top:12px">${GLOGO} You log in with Google<br><span class="muted">${esc(em)}</span></p>
+    <p class="muted small">Your email is private. Other players only see your username.</p>${supportLine()}<br><button class="btn" onclick="closeModal()">Close</button>`);
   showModal(`<div style="font-size:48px">👤</div><h2>${esc(NAME())}</h2>${TEACHER?'<span class="badge">TEACHER</span>':""}
     <div style="text-align:left;display:grid;gap:8px;margin-top:12px">
+      ${FB.linkGoogle?(gg?`<p class="small">${GLOGO} Google is linked. You can log in with <b>Continue with Google</b>.</p>`:`<b>${GLOGO} Google</b><button class="btn small gbtn" onclick="doLinkGoogle()">Link my Google account</button><p class="muted small">Then you can log in with one tap using Continue with Google.</p>`):""}
       <b>📧 Email</b>
       ${noEmail?`<p class="small">You don't have an email yet. Add one so you can reset your password if you forget it.</p>
         <input id="a_email" type="email" placeholder="you@example.com"><input id="a_pw" type="password" placeholder="Your current password">
@@ -1095,6 +1121,53 @@ async function doSignup(){
     afterLogin(); toast(em?`Welcome, ${n}! Next time, log in with ${em} 🐶`:`Welcome to RedPup, ${n}! 🐶`,"good"); confetti();
   }catch(e){ l_err.textContent=fbErr(e); l_go.disabled=false; }
   SIGNING_UP=false;
+}
+// ---------- Sign in with Google ----------
+const GLOGO=`<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.9 6.1C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 7l7.4 5.7c4.3-4 6.9-9.9 6.9-17.2z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.2-8.5 2.2-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>`;
+function googleErr(e){ const c=String(e&&e.code||"");
+  if(/popup-closed|cancelled-popup|user-cancelled/.test(c)) return "";
+  if(/unauthorized-domain|operation-not-allowed/.test(c)) return "Google sign-in isn't turned on yet. Use your username and password for now.";
+  if(/account-exists-with-different-credential|credential-already-in-use|email-already-in-use/.test(c)) return "That Google account is already used by a different RedPup account.";
+  if(/network/.test(c)) return "Can't connect. Check your internet and try again.";
+  if(/admin-restricted|disallowed|access_denied/.test(c)) return "Your school Google account can't be used here. Use a username and password instead.";
+  return "Google sign-in didn't work. Try again, or use your username and password."; }
+async function doGoogle(){
+  const b=document.getElementById("g_go"), er=document.getElementById("l_err");
+  if(b) b.disabled=true; if(er) er.textContent="";
+  try{ await FB.googleSignIn(); }catch(e){ const m=googleErr(e); if(er) er.textContent=m; }
+  if(b) b.disabled=false;
+}
+function pickNameScreen(msg){
+  MODE=null; document.body.classList.add("out");
+  app.innerHTML=`<div class="login card pop"><img class="brand" src="${LOGO_LIGHT}" alt="RedPup">
+    <h2 style="margin:6px 0">Welcome to RedPup! 🐶</h2>
+    <p class="small">Pick a username. It's the name other players see, so don't use your real name.</p>
+    <form onsubmit="event.preventDefault();doPickName()">
+      <input id="pn_name" placeholder="Username" autocomplete="off" maxlength="15">
+      <div id="l_err" class="err">${esc(msg||"")}</div>
+      <button id="pn_go" class="btn red big" type="submit">Start playing</button>
+    </form>
+    <p class="muted small">You'll log in with the <b>Continue with Google</b> button.</p>
+    <a href="#" onclick="FB.signOut();return false" style="color:var(--red);font-weight:600">Use a different account</a></div>`;
+  const i=document.getElementById("pn_name"); if(i) i.focus();
+}
+async function doPickName(){
+  const n=pn_name.value.trim();
+  if(!/^[A-Za-z0-9_]{3,15}$/.test(n)) return l_err.textContent="Username: 3–15 letters, numbers or _";
+  if(BAD.some(w=>n.toLowerCase().includes(w))) return l_err.textContent="Please pick a different username.";
+  pn_go.disabled=true; l_err.textContent="";
+  try{ await FB.claimName(UID,n); }catch(e){ l_err.textContent="That username is taken. Try another one."; pn_go.disabled=false; return; }
+  try{
+    const g=loadGuest(); S=normalize({...g,name:n,rev:1}); MODE="fb";
+    await FB.saveUser(UID,S); LOADED=true; backup(false); startUserWatch();
+    try{localStorage.removeItem("redpup_guest");localStorage.removeItem("redpup");}catch(e){}
+    await afterLogin(); toast(`Welcome to RedPup, ${n}! 🐶`,"good"); confetti(); checkTestLink();
+  }catch(e){ l_err.textContent=fbErr(e); pn_go.disabled=false; }
+}
+async function doLinkGoogle(){
+  a_msg.style.color=""; a_msg.textContent="";
+  try{ await FB.linkGoogle(); a_msg.style.color="#16a34a"; a_msg.textContent="✅ Google linked! Next time you can use Continue with Google."; setTimeout(accountModal,1400); }
+  catch(e){ a_msg.textContent=googleErr(e); }
 }
 let TEACHER=false;
 function renderNav(){
