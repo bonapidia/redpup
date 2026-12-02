@@ -2278,8 +2278,10 @@ function reveal(name,isNew,extraBtns){
   if(["Epic","Legendary","Chroma","Unique","Mystical"].includes(rar)||isNew) confetti();
   showModal(`<div class="rays ${rar}"><div class="reveal ${rar} pop">${rookSVG(name,150)}</div></div><h2 class="pop">${esc(name)}</h2>
     <div class="rar ${rar}" style="font-size:18px">${rar}</div><p style="margin:8px 0">${isNew?"🎉 NEW ROOK!":"You have "+S.owned[name]}</p>
-    <div class="row">${extraBtns||""}<button class="btn" onclick="closeModal();market()">Done</button></div>`);
+    <div class="row">${extraBtns||""}<button class="btn" onclick="revealDone()">Done</button></div>`);
 }
+// after opening a box: back to the Market, or back to Class games during school (gift boxes can be opened then)
+function revealDone(){ closeModal(); if(accessMode()==="school") go("home"); else market(); }
 function buy(i){
   const b=BOXES[i], sp=special(), price=boxPrice(b,sp);
   if(!boxStatus(b).ok) return;
