@@ -1213,7 +1213,7 @@ async function doLinkGoogle(){
 }
 let TEACHER=false;
 function renderNav(){
-  if(accessMode()==="school"){ document.getElementById("nav").innerHTML=`<button data-g="home" onclick="go('home')">🏫 Class games</button>`+(ADMIN?`<button data-g="admin" onclick="go('admin')">🛡️ Admin</button>`:""); return; }
+  if(accessMode()==="school"){ document.getElementById("nav").innerHTML=`<button data-g="home" onclick="go('home')">🏫 Class games</button><button data-g="play" onclick="go('play')">▶ Solo</button>`+(ADMIN?`<button data-g="admin" onclick="go('admin')">🛡️ Admin</button>`:""); return; }
   document.getElementById("nav").innerHTML=`<button data-g="home" onclick="go('home')">🏠 Home</button>`+(TEACHER?`<button data-g="host" onclick="go('host')">🎤 Host</button><button data-g="play" onclick="go('play')">▶ Play</button>`:`<button data-g="play" onclick="go(accessMode()==='all'?'join':'play')">▶ Play</button>`)+
     `<button data-g="create" onclick="go('create')">✏️ Create</button><button data-g="rooks" onclick="go('rooks')">🏰 Rooks</button><button data-g="trade" onclick="go('trade')">🔁 Trade</button><button data-g="hall" onclick="go('hall')">🏆 Hall</button>`+
     (ADMIN?`<button data-g="admin" onclick="go('admin')">🛡️ Admin</button>`:"");
@@ -1518,8 +1518,9 @@ function schoolHome(){
     <img class="brand" src="${LOGO_LIGHT}" alt="RedPup">
     <div style="font-size:64px">🏫</div>
     <h1 style="margin:6px 0">It's school time!</h1>
-    <p>During school (8:50 AM – 3:35 PM) RedPup is only for <b>games your teacher hosts</b>.<br>Got a code from your teacher? Type it here!</p>
+    <p>During school (8:50 AM – 3:35 PM) you can join <b>games your teacher hosts</b> or play <b>Solo</b>.<br>Got a code from your teacher? Type it here!</p>
     <form class="joinbox" onsubmit="event.preventDefault();joinCode(jc.value)"><input id="jc" inputmode="numeric" maxlength="6" placeholder="123456"><button class="btn red big">Join</button></form>
+    <button class="btn big" style="margin-top:6px" onclick="go('play')">▶ Play Solo</button>
     <p class="muted small">Everything else opens back up at 3:36 PM.</p></div>`;
 }
 const CLASS_ONLY_MSG="Class games only work during school (8:50 AM – 3:35 PM on school days).";
@@ -1534,7 +1535,7 @@ function startScheduleWatch(){
     const m=accessMode(); if(m===ACCESS) return;
     const was=ACCESS; ACCESS=m; renderNav();
     if(LIVE) return;                                    // never kick anyone out of a class game in progress
-    if(m==="school"){ toast("🏫 School time! Only class games until 3:36 PM."); go("home"); }
+    if(m==="school"){ toast("🏫 School time! Class games and Solo only until 3:36 PM."); if(!G) go("home"); }
     else if(was==="school"){ toast("🎉 School's out! Everything is open again."); go("home"); }
   },30000);
 }
@@ -1564,7 +1565,7 @@ function addDayOff(){
 function delDayOff(f,t){ SCHED.off=(SCHED.off||[]).filter(o=>!(o.from===f&&(o.to||"")===t)); saveSchedule(); }
 
 function go(p,arg){ if(!S) return; stopTimers(); G=null; leaveLive(); closeModal(); Music.stop();
-  { const am=accessMode(); if(am!==ACCESS){ ACCESS=am; renderNav(); } if(am==="school"&&!(p==="admin"&&ADMIN)){ schoolHome(); navOn("home"); window.scrollTo(0,0); return; } if(am==="home"&&p==="join") p="play"; }
+  { const am=accessMode(); if(am!==ACCESS){ ACCESS=am; renderNav(); } if(am==="school"&&p!=="play"&&!(p==="admin"&&ADMIN)){ schoolHome(); navOn("home"); window.scrollTo(0,0); return; } if(am==="home"&&p==="join") p="play"; }
   ({home,play,market,rooks,trade,create,join,host,hall,admin,news:newsPage})[p](arg); if(!['rooks','market','play','join'].includes(p)) navOn(p==='news'?'':p); window.scrollTo(0,0); }
 
 function home(){
@@ -1674,7 +1675,6 @@ const rand=(a,b)=>a+Math.floor(Math.random()*(b-a+1));
 // Tokens = questions in the set + questions right (e.g. 2 right in a 5-question set = 7)
 const reward=(correct,set)=>((set&&set.qs&&set.qs.length)||0)+correct;
 function startGame(i,mode){
-  if(accessMode()==="school") return go("home");
   closeModal(); stopTimers();
   const set=allSets()[i];
   const bots=shuffle(["Biscuit","Rusty","Maple","Pepper","Scout","Bean","Waffles","Ziggy"]).slice(0,3)
