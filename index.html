@@ -636,6 +636,8 @@ if (window.FB) {
       sendEvent: (code, ev) => F.addDoc(F.collection(db, "games", code, "events"), ev),
       watchEvents: (code, uid, cb) => F.onSnapshot(F.query(F.collection(db, "games", code, "events"), F.where("to", "==", uid)),
         s => s.docChanges().forEach(c => { if (c.type === "added") cb({ id: c.doc.id, ...c.doc.data() }); })),
+      async setBans(uid) { const d = await F.getDoc(F.doc(db, "setBans", uid)); return d.exists() ? (d.data().list || []) : []; },
+      putSetBans: (uid, list) => F.setDoc(F.doc(db, "setBans", uid), { list }),
       addLog: (uid, e) => F.addDoc(F.collection(db, "users", uid, "log"), { ...e, at: F.serverTimestamp() }),
       async getLogs(uid, before) {
         const c = F.collection(db, "users", uid, "log");
@@ -978,7 +980,7 @@ function boot(){ if(booted) return; booted=true;
         if(!d&&bk&&bk.s){ d=bk.s; needSave=true; }                                   // remote missing -> restore this device's copy
         else if(d&&bk&&bk.s&&bk.dirty&&(bk.s.rev||0)===(d.rev||0)){ d=bk.s; needSave=true; } // unsaved changes from last visit
         S=normalize(d); if(!S.name) S.name=u.emailName||"Player";
-        LOADED=true; LOG_BASE=logSnap(d?normalize(d):S); LOG_WHY=[]; logWhy("Logged in"+(u.google?" (Google)":"")); setTimeout(flushLog,1500);
+        LOADED=true; setTimeout(()=>checkSetBans(true),2500); LOG_BASE=logSnap(d?normalize(d):S); LOG_WHY=[]; logWhy("Logged in"+(u.google?" (Google)":"")); setTimeout(flushLog,1500);
         if(needSave||!S.rev) await within(writeNow(),8000);
         startUserWatch();
         FB.ensureUsername(UID,S.name).catch(()=>{});
@@ -1617,7 +1619,7 @@ function addDayOff(){
 }
 function delDayOff(f,t){ SCHED.off=(SCHED.off||[]).filter(o=>!(o.from===f&&(o.to||"")===t)); saveSchedule(); }
 
-function go(p,arg){ if(!S) return; if(p!==LAST_PAGE){ LAST_PAGE=p; logWhy("Went to "+(PAGE_NAME[p]||p)); } stopTimers(); G=null; leaveLive(); closeModal(); Music.stop();
+function go(p,arg){ if(!S) return; if(p==="create"||p==="play") checkSetBans(); if(p!==LAST_PAGE){ LAST_PAGE=p; logWhy("Went to "+(PAGE_NAME[p]||p)); } stopTimers(); G=null; leaveLive(); closeModal(); Music.stop();
   { const am=accessMode(); if(am!==ACCESS){ ACCESS=am; renderNav(); } if(am==="school"&&p!=="play"&&!(p==="admin"&&ADMIN)){ schoolHome(); navOn("home"); window.scrollTo(0,0); return; } if(am==="home"&&p==="join") p="play"; }
   ({home,play,market,rooks,trade,create,join,host,hall,admin,news:newsPage})[p](arg); if(!['rooks','market','play','join'].includes(p)) navOn(p==='news'?'':p); window.scrollTo(0,0); }
 
@@ -4601,9 +4603,9 @@ async function playerLookup(){
   if(!who||!who.uid){ let sug=[]; try{ sug=await FB.searchUsers(name); }catch(e){}
     return out.innerHTML=`<p class="small">No player named “${esc(name)}”.${sug.length?" Did you mean: "+sug.map(u=>`<a href="#" onclick="document.getElementById('pl_user').value='${esc(u.name).replace(/'/g,"")}';playerLookup();return false">${esc(u.name)}</a>`).join(", ")+"?":""}</p>`; }
   const uid=who.uid, safe=p=>p.catch(()=>undefined);
-  const [u,ban,adm,tch,trades,reds,logs,pub]=await Promise.all([safe(FB.getUser(uid)),safe(FB.isBanned(uid)),safe(FB.isAdmin(uid)),safe(FB.isTeacher2(uid)),safe(FB.trades(uid)),safe(FB.redemptionsOf(uid)),safe(FB.getLogs(uid)),safe(FB.publicSets())]);
+  const [u,ban,adm,tch,trades,reds,logs,pub,sbans]=await Promise.all([safe(FB.getUser(uid)),safe(FB.isBanned(uid)),safe(FB.isAdmin(uid)),safe(FB.isTeacher2(uid)),safe(FB.trades(uid)),safe(FB.redemptionsOf(uid)),safe(FB.getLogs(uid)),safe(FB.publicSets()),safe(FB.setBans(uid))]);
   if(u===undefined&&logs===undefined) return out.innerHTML=`<p class="small">Couldn't load ${esc(who.name)}'s account. Publish the newest Firebase rules, then try again.</p>`;
-  PL={uid,name:who.name,logs:logs||[]};
+  PL={uid,name:who.name,logs:logs||[],sets:u?(normalize(u).sets||[]):[],pub:(pub||[]).filter(p=>p.uid===uid),sbans:sbans||[]};
   const d=u?normalize(u):null, owned=d?Object.entries(d.owned).filter(([,n])=>n>0):[];
   const uniq=owned.length, total=owned.reduce((a,[,n])=>a+n,0);
   const st=d?d.stats||{}:{};
@@ -4615,7 +4617,9 @@ async function playerLookup(){
       <div class="muted small">Account made ${esc(fmtWhen(who.created))}${who.created?"":" (before sign-up dates were saved)"} · ID ${esc(uid.slice(0,8))}…</div></div></div>
     ${d?`<div class="small" style="margin-top:10px;line-height:1.7">🪙 <b>${d.tokens}</b> tokens · 🏰 <b>${uniq}</b> different Rooks (${total} total) · 🎮 ${st.games||0} games · ✅ ${st.correct||0} right · 🏆 ${st.wins||0} wins · 📦 ${st.boxes||0} boxes · 🔁 ${st.trades||0} trades · ✏️ ${(d.sets||[]).length} sets made${myPub.length?` (${myPub.length} public)`:""}</div>
       <details style="margin-top:6px"><summary class="small"><b>Rooks they own</b></summary><div class="small" style="margin-top:6px">${owned.sort((a,b)=>a[0].localeCompare(b[0])).map(([k,n])=>`${esc(k)}${n>1?" ×"+n:""}`).join(", ")||"none"}</div></details>
-      ${(d.sets||[]).length?`<details><summary class="small"><b>Question sets</b></summary><div class="small" style="margin-top:6px">${d.sets.map(x=>`${esc(x.emoji||"")} ${esc(x.title)} (${(x.qs||[]).length} q${x.ai?", ✨ AI":""}${myPub.some(p=>p.title===x.title)?", public":""})`).join("<br>")}</div></details>`:""}`
+      ${(d.sets||[]).length||PL.sbans.length?`<details><summary class="small"><b>Question sets (${(d.sets||[]).length})</b></summary><div class="small" style="margin-top:6px">${d.sets.map((x,i)=>{ const gone=setBanned(x,PL.sbans);
+          return `<div class="row" style="justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px solid #f1e6dc"><span><a href="#" onclick="plPeek(${i});return false">${esc(x.emoji||"")} ${esc(x.title)}</a> <span class="muted">(${(x.qs||[]).length} q${x.ai?", ✨ AI":""}${myPub.some(p=>p.title===x.title)?", 🌍 public":", 🔒 private"})</span></span>${gone?`<span class="muted">removed — gone when they next log in</span>`:`<button class="btn small red" onclick="plRemoveSet(${i})">🚫 Remove</button>`}</div>`; }).join("")||"none"}
+        ${PL.sbans.length?`<div style="margin-top:8px"><b>Removed sets</b>${PL.sbans.map((b,i)=>`<div class="row" style="justify-content:space-between;gap:8px;padding:3px 0"><span>${esc(b.t)} <span class="muted">— ${esc(b.why||"")} · ${esc(fmtWhen(b.at))}${b.by?" · by "+esc(b.by):""}</span></span><button class="btn small" onclick="plAllowSet(${i})">Allow name again</button></div>`).join("")}</div>`:""}</div></details>`:""}`
       :`<p class="small">No saved game data.</p>`}
     <details ${trades&&trades.length?"":""}><summary class="small"><b>Trades (${trades?trades.length:"?"})</b></summary><div class="small" style="margin-top:6px">${(trades||[]).map(t=>`${esc(fmtWhen(t.t))} — ${t.from===uid?`gave <b>${esc(t.give)}</b> to ${esc(t.toName)}`:`${esc(t.fromName)} offered <b>${esc(t.give)}</b>`}${t.want?` for <b>${esc(t.want)}</b>`:""} · <i>${esc(t.status)}</i>`).join("<br>")||"none"}</div></details>
     <details><summary class="small"><b>Gift codes used (${reds?reds.length:"?"})</b></summary><div class="small" style="margin-top:6px">${(reds||[]).sort((a,b)=>b.at-a.at).map(r=>`${esc(r.code)} — ${esc(fmtWhen(r.at))}`).join("<br>")||"none"}</div></details>
@@ -4624,6 +4628,21 @@ async function playerLookup(){
     <div id="pl_more">${PL.logs.length>=60?`<button class="btn small" onclick="plMore()">Load older</button>`:""}</div>
     <p class="muted small">The history log started on Dec 8, 2026. Anything before that only shows in the totals, trades and gift codes above.</p></div>`;
 }
+function plPeek(i){ const x=PL&&PL.sets[i]; if(!x) return;
+  showModal(`<h2>${esc(x.emoji||"")} ${esc(x.title)}</h2><p class="muted small">by ${esc(PL.name)} · ${(x.qs||[]).length} questions</p><div style="text-align:left;max-height:50vh;overflow:auto">${(x.qs||[]).map((q,k)=>`<p class="small"><b>${k+1}. ${esc(q.q)}</b><br>${(q.a||[]).map((a,j)=>((q.c||[0]).includes(j)?"✅ ":"▫️ ")+esc(a)).join("<br>")}</p>`).join("")}</div><br>
+    <div class="row"><button class="btn red" onclick="plRemoveSet(${i})">🚫 Remove</button><button class="btn" onclick="closeModal()">Close</button></div>`); }
+function plRemoveSet(i){ const x=PL&&PL.sets[i]; if(!x) return;
+  showModal(`<div style="font-size:48px">🚫</div><h2>Remove “${esc(x.title)}”?</h2><p>It will be taken out of ${esc(PL.name)}'s account${PL.pub.some(p=>p.title===x.title)?" and out of Community":""}. They'll see the reason and can't make a set with this name again.</p>
+    <label class="muted small" style="display:block;text-align:left;margin-top:10px">Reason (they'll see this)</label>
+    <input id="sb_why" maxlength="120" placeholder="Why is it removed?" style="width:100%;margin:4px 0 14px">
+    <div class="row"><button class="btn red" onclick="plRemoveSetNow(${i})">Remove</button><button class="btn" onclick="closeModal()">Cancel</button></div>`); }
+async function plRemoveSetNow(i){ const x=PL&&PL.sets[i]; if(!x) return; const why=(document.getElementById("sb_why").value||"").trim()||"Not allowed on RedPup";
+  try{ const l=await FB.setBans(PL.uid); if(!setBanned(x,l)) l.push({sid:x.sid||"",t:x.title,why,at:Date.now(),by:NAME()}); await FB.putSetBans(PL.uid,l);
+    for(const p of PL.pub.filter(p=>p.title===x.title)) await FB.unpublishSet(p.id).catch(()=>{});
+    COMMUNITY=null; toast(`🚫 “${x.title}” removed`); }
+  catch(e){ toast("Couldn't remove — publish the newest Firebase rules"); }
+  closeModal(); playerLookup(); }
+async function plAllowSet(i){ try{ const l=await FB.setBans(PL.uid); const b=PL.sbans[i]; await FB.putSetBans(PL.uid,l.filter(x=>!(x.t===b.t&&x.at===b.at))); toast("They can use that name again"); }catch(e){ toast("Couldn't change that"); } playerLookup(); }
 async function plMore(){
   if(!PL||!PL.logs.length) return; const last=PL.logs[PL.logs.length-1].at; let more=[];
   try{ more=await FB.getLogs(PL.uid,last); }catch(e){ return toast("Couldn't load more"); }
@@ -4996,7 +5015,23 @@ function create(){
   ${S.sets.length?`<h2 style="margin-top:22px">Your Sets</h2>${S.sets.map((s,i)=>`<div class="mine-set"><b>${esc(s.emoji)} ${esc(s.title)} <span class="muted small">${esc(s.cat)} · ${s.qs.length} Qs · ${s.pub?"🌍 Public":"🔒 Private"}</span></b>
     <div class="row">${canShare()?`<button class="btn small" onclick="setPublic(${i},${!s.pub})">${s.pub?"🔒 Make private":"🌍 Make public"}</button>`:""}${TEACHER?`<button class="btn red small" onclick="hostSetup(${BUILTIN.length+i})">🎤 Host</button>`:""}<button class="btn small" onclick="chooseMode(${BUILTIN.length+i})">▶ Play</button><button class="btn small" onclick="delSet(${i})">Delete</button></div></div>`).join("")}`:""}</div>`;
 }
+// ---- sets removed by an admin ----
+let MY_SET_BANS=[], SB_AT=0;
+const setBanned=(s,l)=>l.find(b=>(b.sid&&s.sid&&b.sid===s.sid)||String(b.t||"").toLowerCase()===String(s.title||"").toLowerCase());
+async function checkSetBans(force){
+  if(MODE!=="fb"||!UID||!S||!LOADED) return; if(!force&&Date.now()-SB_AT<120000) return; SB_AT=Date.now();
+  let l; try{ l=await FB.setBans(UID); }catch(e){ return; } MY_SET_BANS=l;
+  const gone=[]; S.sets=(S.sets||[]).filter(x=>{ const b=setBanned(x,l); if(b){ gone.push([x,b]); return false; } return true; });
+  if(!gone.length) return;
+  gone.forEach(([x])=>{ if(x.pub&&x.sid&&canShare()) FB.unpublishSet(shareId(x)).catch(()=>{}); logWhy(`Set “${x.title}” was removed by an admin`); });
+  COMMUNITY=null; save();
+  showModal(`<div style="font-size:48px">🚫</div><h2>${gone.length>1?"Some of your sets were":"One of your sets was"} removed</h2>
+    ${gone.map(([x,b])=>`<p><b>${esc(x.emoji||"")} ${esc(x.title)}</b><br><span class="muted small">Reason: ${esc(b.why||"Not allowed on RedPup")}</span></p>`).join("")}
+    <p class="muted small">An admin removed ${gone.length>1?"these sets":"this set"}. You can't make a set with the same name again.</p><br><button class="btn red" onclick="closeModal();go('create')">OK</button>`);
+}
 async function saveSet(){
+  if(draft&&draft.title&&MY_SET_BANS.some(b=>String(b.t||"").toLowerCase()===draft.title.trim().toLowerCase()))
+    return showModal(`<h2>🚫 Pick a different name</h2><p>An admin removed a set called “${esc(draft.title.trim())}”, so you can't use that name again.</p><br><button class="btn" onclick="closeModal()">OK</button>`);
   const qs=draft.qs.filter(q=>q.q.trim()&&q.a.length>=2&&q.a.every(o=>o.trim())&&(q.c||[]).length&&q.c.length<q.a.length).map(q=>({q:q.q.trim(),a:q.a.map(o=>o.trim()),c:[...q.c].sort(),...(q.img?{img:q.img}:{})}));
   const newPics=qs.filter(q=>q.img&&q.img.startsWith("data:"));
   if(newPics.length&&draft.title.trim()){
