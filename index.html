@@ -571,7 +571,7 @@ if (window.FB) {
         return s.docs.map(d => ({ id: d.id, ...d.data(), at: (d.data().at && d.data().at.toMillis) ? d.data().at.toMillis() : 0 }));
       },
       delIncident: id => F.deleteDoc(F.doc(db, "incidents", id)),
-      async isBanned(uid) { return (await F.getDoc(F.doc(db, "bans", uid))).exists(); },
+      async isBanned(uid) { const d=await F.getDoc(F.doc(db, "bans", uid)); return d.exists() ? (d.data().why || true) : false; },
       ban: (uid, name, why) => F.setDoc(F.doc(db, "bans", uid), { name, why, at: F.serverTimestamp() }),
       unban: uid => F.deleteDoc(F.doc(db, "bans", uid)),
       async bans() { const s = await F.getDocs(F.collection(db, "bans")); return s.docs.map(d => ({ id: d.id, ...d.data() })); },
@@ -928,7 +928,7 @@ function boot(){ if(booted) return; booted=true;
         if(!ok) return loadError();
         if(LOADN!==myLoad) return;                                   // a newer sign-in took over
         const banned=await within(FB.isBanned(UID),5000,false);
-        if(banned) return bannedScreen();
+        if(banned) return bannedScreen(banned);
         const bk=readBackup(); let needSave=false;
         if(!d&&!(bk&&bk.s)&&u.google) return pickNameScreen();      // brand-new Google player: choose a username first
         if(!d&&bk&&bk.s){ d=bk.s; needSave=true; }                                   // remote missing -> restore this device's copy
@@ -950,10 +950,11 @@ window.addEventListener("fb-none",()=>{FB_OFF=true;boot();});
 if(window.FB) setTimeout(boot);
 setTimeout(()=>{ if(!booted){ FB_OFF=true; window.FB_ERROR="couldn't connect"; boot(); } },9000);
 
-function bannedScreen(){
+function bannedScreen(why){
   LOADED=false; S=null; document.body.classList.add("out");
   app.innerHTML=`<div class="login card pop"><div style="font-size:60px">🚫</div><h2>This account has been banned</h2>
     <p>You can't play RedPup on this account right now.</p>
+    ${typeof why==="string"&&why?`<p><b>Reason:</b> ${esc(why)}</p>`:""}
     ${SUPPORT()?`<p class="muted small">Think this is a mistake? Email <a href="mailto:${esc(SUPPORT())}">${esc(SUPPORT())}</a> with your username.</p>`:""}
     <button class="btn" onclick="FB.signOut()">Log out</button></div>`;
 }
@@ -4624,8 +4625,10 @@ function incOrder(id,uid,name){ const o=outerRing(uid).slice(0,8); const e=docum
   e.innerHTML=`<div class="row" style="justify-content:flex-start;gap:4px;margin-top:6px">${o.map((n,i)=>`<div style="text-align:center;font-size:10px">${rookSVG(n,34)}<br>${i+1}. ${esc(n)}</div>`).join("")}</div><p class="muted small">${esc(name)}'s outer ring, clockwise from the top</p>`; }
 async function dismissInc(id){ try{ await FB.delIncident(id); }catch(e){} loadIncidents(); }
 async function banUser(uid,name,why){
-  showModal(`<div style="font-size:48px">🚫</div><h2>Ban ${esc(name)}?</h2><p>They won't be able to play, save, trade or join games until you unban them.</p><br>
-    <div class="row"><button class="btn red" onclick="doBan('${uid}','${esc(name).replace(/'/g,"")}','${esc(why).replace(/'/g,"")}')">Ban</button><button class="btn" onclick="closeModal()">Cancel</button></div>`);
+  showModal(`<div style="font-size:48px">🚫</div><h2>Ban ${esc(name)}?</h2><p>They won't be able to play, save, trade or join games until you unban them.</p>
+    <label class="muted small" for="ban_why" style="display:block;text-align:left;margin-top:12px">Reason (they'll see this)</label>
+    <input id="ban_why" maxlength="120" placeholder="Why are they banned?" value="${esc(why==="banned by admin"?"":why||"")}" style="width:100%;margin:4px 0 14px"><br>
+    <div class="row"><button class="btn red" onclick="doBan('${uid}','${esc(name).replace(/'/g,"")}',(document.getElementById('ban_why').value.trim()||'No reason given'))">Ban</button><button class="btn" onclick="closeModal()">Cancel</button></div>`);
 }
 async function doBan(uid,name,why){ try{ await FB.ban(uid,name,why); toast(`🚫 ${name} is banned`); }catch(e){ toast("Couldn't ban — publish the newest Firebase rules"); } closeModal(); loadBans(); }
 async function banByName(){ const u=document.getElementById("b_user").value.trim(); if(!u) return; let who=null; try{ who=await FB.lookup(u); }catch(e){}
