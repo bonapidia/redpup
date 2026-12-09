@@ -560,6 +560,10 @@ if (window.FB) {
       },
       setTradePrefs: (name, tradeMode, allow) => F.updateDoc(F.doc(db, "usernames", name.toLowerCase()), { tradeMode, allow }),
       async isAdmin(uid) { return (await F.getDoc(F.doc(db, "admins", uid))).exists(); },
+      async isMainAdmin(uid) { const d=await F.getDoc(F.doc(db, "admins", uid)); return d.exists() && d.data().main === true; },
+      async getAdminLock() { const d=await F.getDoc(F.doc(db, "adminLock", "main")); return d.exists() ? d.data() : null; },
+      setAdminLock: (hash, salt) => F.setDoc(F.doc(db, "adminLock", "main"), { hash, salt, at: F.serverTimestamp() }),
+      clearAdminLock: () => F.deleteDoc(F.doc(db, "adminLock", "main")),
       setRank: (uid, r) => F.setDoc(F.doc(db, "ranks", uid), { ...r, at: F.serverTimestamp() }),
       async ranks() {
         const s = await F.getDocs(F.query(F.collection(db, "ranks"), F.orderBy("rooks", "desc"), F.limit(50)));
@@ -1244,7 +1248,7 @@ async function logout(){
   stopTimers(); leaveLive(); Music.stop();
   if(MODE==="fb"){ if(saveT) await writeNow(); if(unsubUser){unsubUser();unsubUser=null;} LOADED=false; MODE=null; await FB.signOut(); }
   try{localStorage.removeItem("redpup_mode")}catch(e){}
-  clearInterval(schedT); UID=null; ADMIN=false; SPECIAL=[]; NEWS=null; lastRank=""; loginScreen();
+  clearInterval(schedT); UID=null; ADMIN=false; MAIN_ADMIN=false; ADM_LOCK=undefined; try{ sessionStorage.removeItem("rp_adm"); }catch(e){} SPECIAL=[]; NEWS=null; lastRank=""; loginScreen();
 }
 
 // ====================================================================
@@ -4524,9 +4528,60 @@ async function makePoster(g){
   return cv;
 }
 
-function admin(){
+// ---- admin password lock ----
+let ADM_LOCK, MAIN_ADMIN=false, ADM_TRIES=0, ADM_WAIT=0;
+async function pwHash(salt,pw){ const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(salt+":"+pw)); return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join(""); }
+function admUnlocked(){ try{ return !ADM_LOCK || sessionStorage.getItem("rp_adm")===ADM_LOCK.hash; }catch(e){ return false; } }
+async function admin(){
   if(!ADMIN) return go("home");
-  app.innerHTML=`<div class="card fade"><h1>🛡️ Admin</h1>
+  if(ADM_LOCK===undefined || !admUnlocked()){
+    app.innerHTML=`<div class="card fade"><h1>🛡️ Admin</h1><p class="muted">Checking…</p></div>`;
+    try{ const [l,m]=await Promise.all([FB.getAdminLock(),FB.isMainAdmin(UID)]); ADM_LOCK=l; MAIN_ADMIN=m===true; }
+    catch(e){ if(e&&e.code==="permission-denied"){ ADM_LOCK=null; MAIN_ADMIN=false; return adminPanel(); }  // rules not published yet: no password can exist
+      app.innerHTML=`<div class="card fade"><h1>🛡️ Admin</h1><p>Couldn't check the admin password. Publish the newest Firebase rules, then try again.</p></div>`; return; }
+  }
+  if(!admUnlocked()) return adminLockScreen();
+  adminPanel();
+}
+function adminLockScreen(){
+  app.innerHTML=`<div class="login card pop"><div style="font-size:54px">🔒</div><h2>Admin password</h2>
+    <p class="muted small">Type the admin password to open the Admin panel.</p>
+    <input id="adm_pw" type="password" placeholder="Password" maxlength="64" autocomplete="off" onkeydown="if(event.key==='Enter')admTry()" style="width:100%;margin:10px 0">
+    <button class="btn red big" onclick="admTry()">Unlock</button></div>`;
+  setTimeout(()=>{ const i=document.getElementById("adm_pw"); if(i) i.focus(); },50);
+}
+async function admTry(){
+  const i=document.getElementById("adm_pw"); if(!i||!ADM_LOCK) return;
+  if(Date.now()<ADM_WAIT) return toast(`Too many tries — wait ${Math.ceil((ADM_WAIT-Date.now())/1000)}s`);
+  const h=await pwHash(ADM_LOCK.salt,i.value);
+  if(h===ADM_LOCK.hash){ ADM_TRIES=0; try{ sessionStorage.setItem("rp_adm",h); }catch(e){} toast("🔓 Unlocked"); return adminPanel(); }
+  ADM_TRIES++; i.value=""; if(ADM_TRIES>=5){ ADM_TRIES=0; ADM_WAIT=Date.now()+30000; return toast("Too many wrong tries — wait 30 seconds"); }
+  toast("Wrong password");
+}
+function admLock(){ try{ sessionStorage.removeItem("rp_adm"); }catch(e){} ADM_LOCK=undefined; go("home"); toast("🔒 Admin locked"); }
+function adminPwHTML(){
+  if(!MAIN_ADMIN) return "";
+  return `<div class="prefs"><b>🔒 Admin password</b> <span class="muted small">${ADM_LOCK?"On — every admin needs it to open this panel.":"Off — anyone who is an admin can open this panel."} Only you (main admin) can change it.</span>
+    <div class="tform" style="grid-template-columns:1fr 1fr auto"><input id="adm_new" type="password" placeholder="New password" maxlength="64" autocomplete="new-password"><input id="adm_new2" type="password" placeholder="Type it again" maxlength="64" autocomplete="new-password"><button class="btn red small" onclick="admSetPw()">${ADM_LOCK?"Change":"Set"}</button></div>
+    ${ADM_LOCK?`<button class="btn small" onclick="admClearPw()">Turn password off</button>`:""}</div>`;
+}
+async function admSetPw(){
+  const a=document.getElementById("adm_new").value, b=document.getElementById("adm_new2").value;
+  if(a.length<6) return toast("Use at least 6 characters"); if(a!==b) return toast("The two passwords don't match");
+  const salt=[...crypto.getRandomValues(new Uint8Array(12))].map(x=>x.toString(16).padStart(2,"0")).join("");
+  const hash=await pwHash(salt,a);
+  try{ await FB.setAdminLock(hash,salt); ADM_LOCK={hash,salt}; try{ sessionStorage.setItem("rp_adm",hash); }catch(e){} toast("🔒 Admin password saved"); adminPanel(); }
+  catch(e){ toast("Couldn't save — only the main admin can, and the newest Firebase rules must be published"); }
+}
+function admClearPw(){
+  showModal(`<div style="font-size:48px">🔓</div><h2>Turn the admin password off?</h2><p>Any admin will be able to open the Admin panel without a password.</p><br>
+    <div class="row"><button class="btn red" onclick="admClearNow()">Turn off</button><button class="btn" onclick="closeModal()">Cancel</button></div>`);
+}
+async function admClearNow(){ try{ await FB.clearAdminLock(); ADM_LOCK=null; toast("Admin password is off"); }catch(e){ toast("Couldn't turn it off"); } closeModal(); adminPanel(); }
+function adminPanel(){
+  if(!ADMIN) return go("home");
+  app.innerHTML=`<div class="card fade"><div class="row" style="justify-content:space-between;align-items:center"><h1>🛡️ Admin</h1>${ADM_LOCK?`<button class="btn small" onclick="admLock()">🔒 Lock</button>`:""}</div>
+    ${adminPwHTML()}
     ${adminGiftsHTML()}
     ${adminScheduleHTML()}
     <div class="prefs"><b>🚫 Banned players</b><div class="tform" style="grid-template-columns:1fr auto"><input id="b_user" placeholder="Ban a username" maxlength="15"><button class="btn red small" onclick="banByName()">Ban</button></div><div id="bans"><p class="muted small">Loading…</p></div></div>
