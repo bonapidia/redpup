@@ -575,10 +575,10 @@ if (window.FB) {
         return s.docs.map(d => ({ id: d.id, ...d.data(), at: (d.data().at && d.data().at.toMillis) ? d.data().at.toMillis() : 0 }));
       },
       delIncident: id => F.deleteDoc(F.doc(db, "incidents", id)),
-      async isBanned(uid) { const d=await F.getDoc(F.doc(db, "bans", uid)); return d.exists() ? (d.data().why || true) : false; },
-      ban: (uid, name, why) => F.setDoc(F.doc(db, "bans", uid), { name, why, at: F.serverTimestamp() }),
+      async isBanned(uid) { const d=await F.getDoc(F.doc(db, "bans", uid)); if(!d.exists()) return false; const x=d.data(); return { why: x.why || "", until: x.until && x.until.toMillis ? x.until.toMillis() : null }; },
+      ban: (uid, name, why, until) => F.setDoc(F.doc(db, "bans", uid), { name, why, until: until ? F.Timestamp.fromMillis(until) : null, at: F.serverTimestamp() }),
       unban: uid => F.deleteDoc(F.doc(db, "bans", uid)),
-      async bans() { const s = await F.getDocs(F.collection(db, "bans")); return s.docs.map(d => ({ id: d.id, ...d.data() })); },
+      async bans() { const s = await F.getDocs(F.collection(db, "bans")); return s.docs.map(d => { const x = d.data(); return { id: d.id, ...x, until: x.until && x.until.toMillis ? x.until.toMillis() : null }; }); },
       giftGet: async code => { const d = await F.getDoc(F.doc(db, "giftCodes", code)); return d.exists() ? d.data() : null; },
       giftCreate: (code, g) => F.setDoc(F.doc(db, "giftCodes", code), g),
       giftSetOn: (code, on) => F.updateDoc(F.doc(db, "giftCodes", code), { on }),
@@ -932,7 +932,7 @@ function boot(){ if(booted) return; booted=true;
         if(!ok) return loadError();
         if(LOADN!==myLoad) return;                                   // a newer sign-in took over
         const banned=await within(FB.isBanned(UID),5000,false);
-        if(banned) return bannedScreen(banned);
+        if(banned && !(banned.until && banned.until<=nowMs())) return bannedScreen(banned);
         const bk=readBackup(); let needSave=false;
         if(!d&&!(bk&&bk.s)&&u.google) return pickNameScreen();      // brand-new Google player: choose a username first
         if(!d&&bk&&bk.s){ d=bk.s; needSave=true; }                                   // remote missing -> restore this device's copy
@@ -954,11 +954,15 @@ window.addEventListener("fb-none",()=>{FB_OFF=true;boot();});
 if(window.FB) setTimeout(boot);
 setTimeout(()=>{ if(!booted){ FB_OFF=true; window.FB_ERROR="couldn't connect"; boot(); } },9000);
 
-function bannedScreen(why){
+function nowMs(){ return Date.now()+(typeof CLOCK_OFF==="number"?CLOCK_OFF:0); }
+function banLeft(until){ const m=Math.max(0,until-nowMs())/60000; if(m<60) return Math.max(1,Math.ceil(m))+" min"; const h=m/60; if(h<48) return Math.ceil(h)+" hour"+(Math.ceil(h)>1?"s":""); return Math.ceil(h/24)+" days"; }
+function banEnds(until){ return new Date(until).toLocaleString([], {weekday:"short", month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}); }
+function bannedScreen(b){ const why=b&&b.why, until=b&&b.until;
   LOADED=false; S=null; document.body.classList.add("out");
   app.innerHTML=`<div class="login card pop"><div style="font-size:60px">🚫</div><h2>This account has been banned</h2>
     <p>You can't play RedPup on this account right now.</p>
     ${typeof why==="string"&&why?`<p><b>Reason:</b> ${esc(why)}</p>`:""}
+    <p>${until?`<b>Ban ends:</b> ${esc(banEnds(until))} <span class="muted small">(${esc(banLeft(until))} left)</span>`:`<b>This ban is permanent.</b>`}</p>
     ${SUPPORT()?`<p class="muted small">Think this is a mistake? Email <a href="mailto:${esc(SUPPORT())}">${esc(SUPPORT())}</a> with your username.</p>`:""}
     <button class="btn" onclick="FB.signOut()">Log out</button></div>`;
 }
@@ -4680,17 +4684,22 @@ function incOrder(id,uid,name){ const o=outerRing(uid).slice(0,8); const e=docum
   e.innerHTML=`<div class="row" style="justify-content:flex-start;gap:4px;margin-top:6px">${o.map((n,i)=>`<div style="text-align:center;font-size:10px">${rookSVG(n,34)}<br>${i+1}. ${esc(n)}</div>`).join("")}</div><p class="muted small">${esc(name)}'s outer ring, clockwise from the top</p>`; }
 async function dismissInc(id){ try{ await FB.delIncident(id); }catch(e){} loadIncidents(); }
 async function banUser(uid,name,why){
-  showModal(`<div style="font-size:48px">🚫</div><h2>Ban ${esc(name)}?</h2><p>They won't be able to play, save, trade or join games until you unban them.</p>
+  showModal(`<div style="font-size:48px">🚫</div><h2>Ban ${esc(name)}?</h2><p>They won't be able to play, save, trade or join games until the ban ends or you unban them.</p>
     <label class="muted small" for="ban_why" style="display:block;text-align:left;margin-top:12px">Reason (they'll see this)</label>
-    <input id="ban_why" maxlength="120" placeholder="Why are they banned?" value="${esc(why==="banned by admin"?"":why||"")}" style="width:100%;margin:4px 0 14px"><br>
-    <div class="row"><button class="btn red" onclick="doBan('${uid}','${esc(name).replace(/'/g,"")}',(document.getElementById('ban_why').value.trim()||'No reason given'))">Ban</button><button class="btn" onclick="closeModal()">Cancel</button></div>`);
+    <input id="ban_why" maxlength="120" placeholder="Why are they banned?" value="${esc(why==="banned by admin"?"":why||"")}" style="width:100%;margin:4px 0 10px">
+    <label class="muted small" style="display:block;text-align:left">How long</label>
+    <style>.bantime label{display:flex;align-items:center;gap:5px}</style><div class="row bantime" style="gap:6px;margin:4px 0 14px;flex-wrap:wrap">${[["1h","1 hour"],["1d","1 day"],["1w","1 week"],["perm","Forever"]].map(([v,t],i)=>`<label class="chip"><input type="radio" name="ban_len" value="${v}" ${i===1?"checked":""}> ${t}</label>`).join("")}</div>
+    <div class="row"><button class="btn red" onclick="doBan('${uid}','${esc(name).replace(/'/g,"")}',(document.getElementById('ban_why').value.trim()||'No reason given'),(document.querySelector('input[name=ban_len]:checked')||{}).value)">Ban</button><button class="btn" onclick="closeModal()">Cancel</button></div>`);
 }
-async function doBan(uid,name,why){ try{ await FB.ban(uid,name,why); toast(`🚫 ${name} is banned`); }catch(e){ toast("Couldn't ban — publish the newest Firebase rules"); } closeModal(); loadBans(); }
+async function doBan(uid,name,why,len){ const L={"1h":36e5,"1d":864e5,"1w":6048e5}[len]; const until=L?nowMs()+L:null;
+  try{ await FB.ban(uid,name,why,until); toast(`🚫 ${name} is banned ${until?"for "+{"1h":"1 hour","1d":"1 day","1w":"1 week"}[len]:"forever"}`); }catch(e){ toast("Couldn't ban — publish the newest Firebase rules"); } closeModal(); loadBans(); }
 async function banByName(){ const u=document.getElementById("b_user").value.trim(); if(!u) return; let who=null; try{ who=await FB.lookup(u); }catch(e){}
   if(!who) return toast(`No player named "${u}"`); if(who.uid===UID) return toast("You can't ban yourself 😄"); banUser(who.uid,who.name,"banned by admin"); }
 async function loadBans(){
   const el=document.getElementById("bans"); if(!el) return; let list=[]; try{ list=await FB.bans(); }catch(e){ el.innerHTML=""; return; }
-  el.innerHTML=list.length?list.map(b=>`<div class="offer"><div><b>${esc(b.name)}</b> <span class="muted small">— ${esc(b.why||"")}</span></div><button class="btn small" onclick="doUnban('${b.id}','${esc(b.name).replace(/'/g,"")}')">Unban</button></div>`).join(""):`<p class="muted small">No one is banned.</p>`;
+  const old=list.filter(b=>b.until&&b.until<=nowMs()); old.forEach(b=>FB.unban(b.id).catch(()=>{}));   // clean up bans that have ended
+  list=list.filter(b=>!old.includes(b));
+  el.innerHTML=list.length?list.map(b=>`<div class="offer"><div><b>${esc(b.name)}</b> <span class="muted small">— ${esc(b.why||"")} · ${b.until?esc(banLeft(b.until))+" left":"forever"}</span></div><button class="btn small" onclick="doUnban('${b.id}','${esc(b.name).replace(/'/g,"")}')">Unban</button></div>`).join(""):`<p class="muted small">No one is banned.</p>`;
 }
 async function doUnban(uid,name){ try{ await FB.unban(uid); toast(`${name} can play again`); }catch(e){ toast("Couldn't unban"); } loadBans(); }
 async function findLeaker(){
