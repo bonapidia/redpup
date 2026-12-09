@@ -636,6 +636,14 @@ if (window.FB) {
       sendEvent: (code, ev) => F.addDoc(F.collection(db, "games", code, "events"), ev),
       watchEvents: (code, uid, cb) => F.onSnapshot(F.query(F.collection(db, "games", code, "events"), F.where("to", "==", uid)),
         s => s.docChanges().forEach(c => { if (c.type === "added") cb({ id: c.doc.id, ...c.doc.data() }); })),
+      addLog: (uid, e) => F.addDoc(F.collection(db, "users", uid, "log"), { ...e, at: F.serverTimestamp() }),
+      async getLogs(uid, before) {
+        const c = F.collection(db, "users", uid, "log");
+        const q = before ? F.query(c, F.orderBy("at", "desc"), F.where("at", "<", F.Timestamp.fromMillis(before)), F.limit(60)) : F.query(c, F.orderBy("at", "desc"), F.limit(60));
+        const s = await F.getDocs(q); return s.docs.map(d => ({ id: d.id, ...d.data(), at: d.data().at?.toMillis?.() || Date.now() }));
+      },
+      async redemptionsOf(uid) { const s = await F.getDocs(F.query(F.collection(db, "redemptions"), F.where("uid", "==", uid))); return s.docs.map(d => ({ ...d.data(), at: d.data().at?.toMillis?.() || 0 })); },
+      async isTeacher2(uid) { return (await F.getDoc(F.doc(db, "teachers", uid))).exists(); },
       async trades(uid) {
         const c = F.collection(db, "trades");
         const [a, b] = await Promise.all([F.getDocs(F.query(c, F.where("from", "==", uid))), F.getDocs(F.query(c, F.where("to", "==", uid)))]);
@@ -897,7 +905,7 @@ async function writeNow(){
   clearTimeout(saveT); saveT=null;
   if(MODE!=="fb"||!LOADED||!S) return;
   const data=JSON.parse(JSON.stringify(S)); data.rev=(S.rev||0)+1;
-  try{ await FB.saveUserSafe(UID,data,S.rev||0); S.rev=data.rev; backup(false); pushRank(); }
+  try{ await FB.saveUserSafe(UID,data,S.rev||0); S.rev=data.rev; backup(false); pushRank(); flushLog(); }
   catch(e){
     if(e&&e.code==="stale"){ adoptRemote(e.data); }
     else { toast("⚠️ Couldn't save — check your internet. Retrying…"); saveT=setTimeout(writeNow,5000); }
@@ -905,11 +913,43 @@ async function writeNow(){
 }
 function adoptRemote(d){
   if(TEST) return;
-  S=normalize(d); backup(false);
+  S=normalize(d); backup(false); LOG_BASE=logSnap(S);
   document.getElementById("tok").textContent=S.tokens;
   toast("🔄 Synced with your other tab or device");
   if(!G&&!LIVE) { const t=document.querySelector("main h1"); if(t&&/Rooks|Market/.test(t.textContent)) go(/Rooks/.test(t.textContent)?"rooks":"market"); }
 }
+// ---- lifetime activity log (admins can read it in Player lookup) ----
+let LOG_BASE=null, LOG_WHY=[], LOG_BUSY=false;
+function logSnap(x){ return x?{tok:x.tokens||0,owned:{...(x.owned||{})},stats:{...(x.stats||{})},sets:(x.sets||[]).map(t=>t.title),eq:x.equipped||"",title:x.title||""}:null; }
+function logWhy(t){ if(MODE!=="fb") return; t=String(t).slice(0,120); const l=LOG_WHY[LOG_WHY.length-1]; if(l&&l.w===t&&/^Went to/.test(t)) return; LOG_WHY.push({t:Date.now()+(typeof CLOCK_OFF==="number"?CLOCK_OFF:0),w:t}); if(LOG_WHY.length>80) LOG_WHY.shift(); }
+const PAGE_NAME={home:"Home",play:"Play",market:"Market",rooks:"Rooks",trade:"Trade",create:"Create",join:"Join a game",host:"Host a game",hall:"Hall of Fame",admin:"Admin",news:"News"};
+let LAST_PAGE="";
+function logGame(how,earned,extra){ if(!G||!G.set) return; const m=(MODES.find(x=>x.id===G.mode)||{}).name||G.mode;
+  logWhy(`Played ${m} ${how} on “${G.set.title}” — ${G.total?G.correct+"/"+G.total+" correct":G.correct+" right"}${extra?", "+extra:""}, earned ${earned} tokens`); }
+function logDiff(a,b){
+  const e={};
+  if(a.tok!==b.tok) e.tok=[a.tok,b.tok];
+  const add={}, lost={};
+  new Set([...Object.keys(a.owned),...Object.keys(b.owned)]).forEach(k=>{ const d=(b.owned[k]||0)-(a.owned[k]||0); if(d>0) add[k]=d; if(d<0) lost[k]=-d; });
+  if(Object.keys(add).length) e.add=add; if(Object.keys(lost).length) e.lost=lost;
+  const st={}; Object.keys(b.stats).forEach(k=>{ if(typeof b.stats[k]==="number"&&b.stats[k]!==(a.stats[k]||0)&&!/Best$/.test(k)) st[k]=b.stats[k]-(a.stats[k]||0); });
+  if(Object.keys(st).length) e.stats=st;
+  const sa=b.sets.filter(t=>!a.sets.includes(t)), sd=a.sets.filter(t=>!b.sets.includes(t));
+  if(sa.length) e.setsAdd=sa.slice(0,10); if(sd.length) e.setsDel=sd.slice(0,10);
+  if(a.eq!==b.eq) e.eq=b.eq; if(a.title!==b.title) e.title=b.title;
+  return e;
+}
+async function flushLog(){
+  if(MODE!=="fb"||!LOADED||!S||!UID||!LOG_BASE||LOG_BUSY||TEST) return;
+  const a=LOG_BASE, b=logSnap(S), e=logDiff(a,b), why=LOG_WHY;
+  if(why.length) e.why=why.slice();
+  if(!Object.keys(e).length) return;
+  LOG_BUSY=true; LOG_WHY=[]; LOG_BASE=b;
+  try{ await FB.addLog(UID,e); }catch(err){ LOG_BASE=a; LOG_WHY=why.concat(LOG_WHY); }
+  LOG_BUSY=false;
+}
+setInterval(()=>flushLog(),20000);
+addEventListener("pagehide",()=>flushLog());
 function save(){
   document.getElementById("tok").textContent=S?S.tokens:0;
   if(MODE==="guest"){ try{localStorage.setItem("redpup_guest",JSON.stringify(S));}catch(e){} }
@@ -938,7 +978,7 @@ function boot(){ if(booted) return; booted=true;
         if(!d&&bk&&bk.s){ d=bk.s; needSave=true; }                                   // remote missing -> restore this device's copy
         else if(d&&bk&&bk.s&&bk.dirty&&(bk.s.rev||0)===(d.rev||0)){ d=bk.s; needSave=true; } // unsaved changes from last visit
         S=normalize(d); if(!S.name) S.name=u.emailName||"Player";
-        LOADED=true;
+        LOADED=true; LOG_BASE=logSnap(d?normalize(d):S); LOG_WHY=[]; logWhy("Logged in"+(u.google?" (Google)":"")); setTimeout(flushLog,1500);
         if(needSave||!S.rev) await within(writeNow(),8000);
         startUserWatch();
         FB.ensureUsername(UID,S.name).catch(()=>{});
@@ -1171,7 +1211,7 @@ async function doSignup(){
   try{
     UID=await FB.signUp(n,p,em||null);
     const g=loadGuest(); S=normalize({...g,name:n,rev:1}); MODE="fb";
-    await FB.saveUser(UID,S); LOADED=true; backup(false); startUserWatch();
+    await FB.saveUser(UID,S); LOADED=true; LOG_BASE=logSnap(S); LOG_WHY=[]; logWhy("Account created"); flushLog(); backup(false); startUserWatch();
     try{localStorage.removeItem("redpup_guest");localStorage.removeItem("redpup");}catch(e){}
     afterLogin(); toast(em?`Welcome, ${n}! Next time, log in with ${em} 🐶`:`Welcome to RedPup, ${n}! 🐶`,"good"); confetti();
   }catch(e){ l_err.textContent=fbErr(e); l_go.disabled=false; }
@@ -1214,7 +1254,7 @@ async function doPickName(){
   try{ await FB.claimName(UID,n); }catch(e){ l_err.textContent="That username is taken. Try another one."; pn_go.disabled=false; return; }
   try{
     const g=loadGuest(); S=normalize({...g,name:n,rev:1}); MODE="fb";
-    await FB.saveUser(UID,S); LOADED=true; backup(false); startUserWatch();
+    await FB.saveUser(UID,S); LOADED=true; LOG_BASE=logSnap(S); LOG_WHY=[]; logWhy("Account created"); flushLog(); backup(false); startUserWatch();
     try{localStorage.removeItem("redpup_guest");localStorage.removeItem("redpup");}catch(e){}
     await afterLogin(); toast(`Welcome to RedPup, ${n}! 🐶`,"good"); confetti(); checkTestLink();
   }catch(e){ l_err.textContent=fbErr(e); pn_go.disabled=false; }
@@ -1577,7 +1617,7 @@ function addDayOff(){
 }
 function delDayOff(f,t){ SCHED.off=(SCHED.off||[]).filter(o=>!(o.from===f&&(o.to||"")===t)); saveSchedule(); }
 
-function go(p,arg){ if(!S) return; stopTimers(); G=null; leaveLive(); closeModal(); Music.stop();
+function go(p,arg){ if(!S) return; if(p!==LAST_PAGE){ LAST_PAGE=p; logWhy("Went to "+(PAGE_NAME[p]||p)); } stopTimers(); G=null; leaveLive(); closeModal(); Music.stop();
   { const am=accessMode(); if(am!==ACCESS){ ACCESS=am; renderNav(); } if(am==="school"&&p!=="play"&&!(p==="admin"&&ADMIN)){ schoolHome(); navOn("home"); window.scrollTo(0,0); return; } if(am==="home"&&p==="join") p="play"; }
   ({home,play,market,rooks,trade,create,join,host,hall,admin,news:newsPage})[p](arg); if(!['rooks','market','play','join'].includes(p)) navOn(p==='news'?'':p); window.scrollTo(0,0); }
 
@@ -1787,7 +1827,7 @@ function speedNext(){
 function speedEnd(){
   stopTimers(); G.locked=true; Music.stop(); Music.sfx("win");
   const earned=reward(G.correct,G.set);
-  addStat("games"); addStat("correct",G.correct); S.stats.speedBest=Math.max(st("speedBest"),G.correct);
+  addStat("games"); addStat("correct",G.correct); S.stats.speedBest=Math.max(st("speedBest"),G.correct); logGame("solo",earned);
   S.tokens+=earned; save(); if(G.correct>=10) confetti();
   app.innerHTML=`<div class="card fade" style="text-align:center"><h1>⏱️ Time!</h1>
     <div class="bob">${rookSVG(S.equipped,110)}</div>
@@ -1895,7 +1935,7 @@ function battleChampion(){
 function battleEnd(won){
   stopTimers(); if(!G) return; G.over=true; G.locked=true; closeModal(); Music.stop(); Music.sfx("win");
   const earned=reward(G.correct,G.set), idx=allSets().findIndex(s=>s.title===G.set.title);
-  addStat("games"); addStat("correct",G.correct); if(won) addStat("wins");
+  addStat("games"); addStat("correct",G.correct); if(won) addStat("wins"); logGame("solo",earned,won?"beat the Chroma":"lost the battle");
   S.tokens+=earned; save(); if(won) confetti();
   app.innerHTML=`<div class="card fade" style="text-align:center"><h1>${won?"🌈 Chroma Champion!":"⚔️ Battle over"}</h1>
     <div class="ladder big">${G.lad.map((n,i)=>`<div class="${i<=G.lvl?"done":""} ${i===G.lvl?"me":""}">${rookSVG(n,52)}<small class="rar ${BAT_RARS[i]}">${BAT_RARS[i]}</small></div>`).join('<span>›</span>')}</div>
@@ -2150,7 +2190,7 @@ function cmWin(){
 function checkmateEnd(){
   stopTimers(); G.over=true; G.locked=true; Music.stop();
   const earned=reward(G.correct,G.set), idx=allSets().findIndex(s=>s.title===G.set.title);
-  addStat("games"); addStat("correct",G.correct); addStat("wins"); S.tokens+=earned; save();
+  addStat("games"); addStat("correct",G.correct); addStat("wins"); logGame("solo",earned,"won (checkmate)"); S.tokens+=earned; save();
   app.innerHTML=`<div class="card fade" style="text-align:center"><h1>♜ Checkmate!</h1><div class="bob">${rookSVG(S.equipped,120)}</div>
     <p>You beat the white army in ${C().round} rounds · took ${C().taken} points of pieces · ${G.correct} right</p><h2 class="pop">+${earned} 🪙 tokens</h2>
     <div class="row"><button class="btn red big" onclick="startGame(${idx},'checkmate')">Play Again</button><button class="btn big" onclick="go('play')">New Set</button></div></div>`;
@@ -2188,6 +2228,7 @@ function finish(key,unit){
   const all=[{name:NAME(),[key]:G[key],rook:S.equipped,me:1},...G.bots].sort((a,b)=>b[key]-a[key]);
   const place=all.findIndex(p=>p.me)+1, earned=reward(G.correct,G.set);
   addStat("games"); addStat("correct",G.correct); if(place===1) addStat("wins");
+  logGame("solo",earned,`${place===1?"won":"placed #"+place}${key==="gold"?" with "+G.gold+" gold":key==="pts"?" with "+G.pts+" points":""}`);
   S.tokens+=earned; save(); if(place===1) confetti();
   const idx=allSets().findIndex(s=>s.title===G.set.title), mode=G.mode;
   app.innerHTML=`<div class="card fade" style="text-align:center"><h1>${place===1?"🏆 You Win!":place===2?"🥈 So close!":"Game Over"}</h1>
@@ -2303,14 +2344,14 @@ function buy(i){
   if(!boxStatus(b).ok) return;
   if(S.tokens<price) return showModal(`<div style="font-size:60px">😢</div><h2>Not enough tokens</h2><p>Play games to earn more!</p><br><button class="btn red" onclick="go('play')">Play</button>`);
   S.tokens-=price;
-  const got=REEL&&!REEL.done?reelRoll(b):rollBox(b), isNew=!S.owned[got];
+  const got=REEL&&!REEL.done?reelRoll(b):rollBox(b), isNew=!S.owned[got]; logWhy(`Opened ${b.name} box → ${got}`);
   S.owned[got]=(S.owned[got]||0)+1; addStat("boxes"); save();
   openBoxAnim(b,got,()=>reveal(got,isNew,`<button class="btn red" onclick="buy(${i})">Open another (🪙${price})</button>`));
 }
 function buySpecial(){
   const sp=special(); if(S.specialWk===sp.wk) return;
   if(S.tokens<sp.price) return toast("Not enough tokens 😢");
-  S.tokens-=sp.price; S.specialWk=sp.wk; const isNew=!S.owned[sp.rook];
+  S.tokens-=sp.price; S.specialWk=sp.wk; const isNew=!S.owned[sp.rook]; logWhy(`Bought weekly special ${sp.rook}`);
   S.owned[sp.rook]=(S.owned[sp.rook]||0)+1; save(); reveal(sp.rook,isNew);
 }
 
@@ -2338,8 +2379,8 @@ function rookInfo(name){
       <button class="btn" onclick="go('trade','${name}')">🔁 Trade</button>
       <button class="btn" onclick="closeModal()">Close</button></div>`);
 }
-function sellOne(name){ if((S.owned[name]||0)<2) return; S.owned[name]--; S.tokens+=SELL[R[name][1]]; save(); toast(`Sold 1 ${name} 🪙`,"good"); rooks(); rookInfo(name); }
-function sellExtras(name){ const n=S.owned[name]||0; if(n<2) return; S.tokens+=SELL[R[name][1]]*(n-1); S.owned[name]=1; save(); toast(`Sold ${n-1} ${name} 🪙`,"good"); rooks(); rookInfo(name); }
+function sellOne(name){ if((S.owned[name]||0)<2) return; S.owned[name]--; logWhy(`Sold 1 ${name}`); S.tokens+=SELL[R[name][1]]; save(); toast(`Sold 1 ${name} 🪙`,"good"); rooks(); rookInfo(name); }
+function sellExtras(name){ const n=S.owned[name]||0; if(n<2) return; logWhy(`Sold ${n-1} extra ${name}`); S.tokens+=SELL[R[name][1]]*(n-1); S.owned[name]=1; save(); toast(`Sold ${n-1} ${name} 🪙`,"good"); rooks(); rookInfo(name); }
 function sacrificeAsk(){
   const all=sacList();
   if(!canSacrifice()) return rooks();
@@ -2522,7 +2563,7 @@ function lastStand(allNames){
 
 function sellAllExtras(){ const v=extrasValue(); if(!v) return;
   showModal(`<h2>Sell all extras?</h2><p>You'll keep 1 of every Rook and get <b>🪙${v}</b>.</p><br>
-    <div class="row"><button class="btn red" onclick="for(const k in S.owned)S.owned[k]=1;S.tokens+=${v};save();closeModal();confetti();rooks()">Sell</button><button class="btn" onclick="closeModal()">Cancel</button></div>`); }
+    <div class="row"><button class="btn red" onclick="logWhy('Sold all extras');for(const k in S.owned)S.owned[k]=1;S.tokens+=${v};save();closeModal();confetti();rooks()">Sell</button><button class="btn" onclick="closeModal()">Cancel</button></div>`); }
 
 // ====================================================================
 //  TRADE — real player-to-player trades (Firebase)
@@ -2603,7 +2644,7 @@ async function sendOffer(){
   if(mode==="none"||(mode==="some"&&!(u.allow||[]).includes(NAME().toLowerCase()))){ t_send.disabled=false;
     return toast(mode==="none"?`🔒 ${u.name} isn't accepting trades`:`⭐ ${u.name} only accepts trades from certain people`); }
   const before=snap(); takeR(give);
-  bump(); try{ await FB.offer(UID,S,{from:UID,fromName:NAME(),fromKey:NAME().toLowerCase(),to:u.uid,toName:u.name,toKey:u.name.toLowerCase(),give,want}); toast(`Offer sent to ${u.name}!`,"good"); }
+  bump(); try{ await FB.offer(UID,S,{from:UID,fromName:NAME(),fromKey:NAME().toLowerCase(),to:u.uid,toName:u.name,toKey:u.name.toLowerCase(),give,want}); toast(`Offer sent to ${u.name}!`,"good"); logWhy(`Trade offer to ${u.name}: gave ${give}${want?" for "+want:""}`); flushLog(); }
   catch(e){ S=before; toast(String(e&&e.code).includes("permission")?`${u.name} isn't accepting trades from you`:"Couldn't send — try again"); }
   save(); trade();
 }
@@ -2613,7 +2654,7 @@ async function respond(id,accept){
   if(accept&&t.want&&!S.owned[t.want]) return toast(`You need a ${t.want} to accept this`);
   const before=snap();
   if(accept){ addR(t.give); if(t.want) takeR(t.want); }
-  bump(); try{ await FB.setTrade(id,accept?"accepted":"declined",UID,S); if(accept){ addStat("trades"); toast(`You got ${t.give}! 🎉`,"good"); confetti(); } else toast("Offer declined"); }
+  bump(); try{ await FB.setTrade(id,accept?"accepted":"declined",UID,S); logWhy(`${accept?"Accepted":"Declined"} trade from ${t.fromName}: ${t.give}${t.want?" for "+t.want:""}`); flushLog(); if(accept){ addStat("trades"); toast(`You got ${t.give}! 🎉`,"good"); confetti(); } else toast("Offer declined"); }
   catch(e){ S=before; toast("Couldn't do that — it may have been cancelled"); }
   save(); trade();
 }
@@ -2621,7 +2662,7 @@ async function cancelOffer(id){
   if(TEST) return toast("🧪 Trading is off in test mode");
   const t=TRADES.find(x=>x.id===id); if(!t) return;
   const before=snap(); addR(t.give);
-  bump(); try{ await FB.setTrade(id,"cancelled",UID,S); toast(`${t.give} is back in your collection`); }
+  bump(); try{ await FB.setTrade(id,"cancelled",UID,S); logWhy(`Cancelled trade offer to ${t.toName} (${t.give})`); flushLog(); toast(`${t.give} is back in your collection`); }
   catch(e){ S=before; toast("Couldn't cancel — they may have answered already"); }
   save(); trade();
 }
@@ -2635,7 +2676,7 @@ async function settleTrades(quiet){
     if(t.status==="accepted"||t.status==="declined"){
       const before=snap(), ok=t.status==="accepted";
       if(ok){ if(t.want) addR(t.want); addStat("trades"); } else addR(t.give);
-      bump(); try{ await FB.setTrade(t.id,ok?"done":"returned",UID,S); t.status=ok?"done":"returned"; changed=true;
+      bump(); try{ await FB.setTrade(t.id,ok?"done":"returned",UID,S); logWhy(ok?`${t.toName} accepted trade: gave ${t.give}${t.want?", got "+t.want:""}`:`${t.toName} declined trade, got ${t.give} back`); t.status=ok?"done":"returned"; changed=true;
         toast(ok?`${t.toName} accepted your trade!${t.want?" You got "+t.want+" 🎉":""}`:`${t.toName} declined — ${t.give} is back`,ok?"good":""); }
       catch(e){ S=before; }
     }
@@ -2876,7 +2917,7 @@ async function liveFinish(){
   let ps=[]; try{ ps=await FB.getPlayers(code); }catch(e){}
   const sorted=sortP(ps,g), place=sorted.findIndex(p=>p.id===UID)+1, correct=G?G.correct:0;
   const earned=reward(correct,g.set);
-  if(G&&G.total){ addStat("games"); addStat("correct",correct); if(place===1&&sorted.length>1) addStat("wins"); S.tokens+=earned; save(); }
+  if(G&&G.total){ addStat("games"); addStat("correct",correct); if(place===1&&sorted.length>1) addStat("wins"); logGame(`in class game ${code}`,earned,`placed #${place} of ${sorted.length}`+(G.mode==="quest"?` with ${G.gold} gold`:"")); S.tokens+=earned; save(); }
   if(place===1&&sorted.length>1) confetti();
   app.innerHTML=`<div class="card fade" style="text-align:center"><h1>${place===1?"🏆 You Win!":place&&place<=3?"🎉 Top 3!":"Game Over"}</h1>
     <p>You placed <b>#${place||"?"}</b> of ${sorted.length} · ${correct} right</p>
@@ -4350,7 +4391,7 @@ async function claimGift(){
   try{ if(await FB.giftUsed(code)) return fail("You already got this gift!"); }catch(e){}
   try{ await FB.giftRedeem(code,NAME().toLowerCase()); }
   catch(e){ return fail("Couldn't claim this gift. It may not be for you."); }
-  setPendingGift("");
+  setPendingGift(""); logWhy(`Redeemed gift code ${code}`);
   // give everything first and save, then show the fun part
   const got=[], rolls=[];
   if(g.tokens>0){ S.tokens+=Math.floor(g.tokens); got.push(`+${g.tokens} tokens`); }
@@ -4532,6 +4573,63 @@ async function makePoster(g){
   return cv;
 }
 
+// ---- admin: player lookup (whole account + lifetime history) ----
+const LOG_START=Date.UTC(2026,11,9,3,0);   // activity log started Dec 8 2026 (Austin evening)
+let PL=null;
+function fmtWhen(ms){ return ms?new Date(ms).toLocaleString([], {year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"—"; }
+function logText(e){
+  const bits=[], why=(e.why||[]).filter(Boolean).map(w=>typeof w==="string"?{t:e.at,w}:w);
+  if(e.tok){ const d=e.tok[1]-e.tok[0]; bits.push(`<span style="color:${d>=0?"#16a34a":"#dc2626"}">${d>=0?"+":""}${d} 🪙</span> <span class="muted">(${e.tok[0]} → ${e.tok[1]})</span>`); }
+  if(e.add) bits.push("got "+Object.entries(e.add).map(([k,n])=>`<b>${esc(k)}</b>${n>1?" ×"+n:""}`).join(", "));
+  if(e.lost) bits.push("lost "+Object.entries(e.lost).map(([k,n])=>`<b>${esc(k)}</b>${n>1?" ×"+n:""}`).join(", "));
+  if(e.stats){ const st=e.stats, p=[];
+    if(st.games) p.push(`played ${st.games} game${st.games>1?"s":""}`); if(st.correct) p.push(`${st.correct} right`); if(st.wins) p.push(`${st.wins} win${st.wins>1?"s":""}`);
+    Object.entries(st).filter(([k])=>!["games","correct","wins","boxes","trades"].includes(k)).forEach(([k,v])=>p.push(`${esc(k)} ${v>0?"+":""}${v}`));
+    if(p.length) bits.push(p.join(", ")); }
+  if(e.setsAdd) bits.push("made set "+e.setsAdd.map(t=>`“${esc(t)}”`).join(", "));
+  if(e.setsDel) bits.push("deleted set "+e.setsDel.map(t=>`“${esc(t)}”`).join(", "));
+  if(e.eq) bits.push(`equipped <b>${esc(e.eq)}</b>`); if(e.title!==undefined) bits.push(`title → “${esc(e.title||"none")}”`);
+  const tm=ms=>new Date(ms).toLocaleTimeString([], {hour:"numeric",minute:"2-digit",second:"2-digit"});
+  const steps=why.length?why.slice().reverse().map(x=>`<div class="small" style="display:flex;gap:8px"><span class="muted" style="min-width:78px">${esc(tm(x.t))}</span><span>${/^Went to/.test(x.w)?`<span class="muted">${esc(x.w)}</span>`:`<b>${esc(x.w)}</b>`}</span></div>`).join(""):`<div class="small"><b>${e.stats&&e.stats.games?"Played a game":"Account changed"}</b></div>`;
+  return `<div class="offer" style="display:block"><div class="muted small" style="font-weight:700">${esc(fmtWhen(e.at))}</div>${steps}
+    ${bits.length?`<div class="small" style="margin-top:3px;padding-left:86px">↳ ${bits.join(" · ")}</div>`:""}</div>`;
+}
+async function playerLookup(){
+  const out=document.getElementById("pl_out"), name=document.getElementById("pl_user").value.trim(); if(!name) return;
+  out.innerHTML=`<p class="muted small">Looking up ${esc(name)}…</p>`;
+  let who=null; try{ who=await FB.lookup(name); }catch(e){}
+  if(!who||!who.uid){ let sug=[]; try{ sug=await FB.searchUsers(name); }catch(e){}
+    return out.innerHTML=`<p class="small">No player named “${esc(name)}”.${sug.length?" Did you mean: "+sug.map(u=>`<a href="#" onclick="document.getElementById('pl_user').value='${esc(u.name).replace(/'/g,"")}';playerLookup();return false">${esc(u.name)}</a>`).join(", ")+"?":""}</p>`; }
+  const uid=who.uid, safe=p=>p.catch(()=>undefined);
+  const [u,ban,adm,tch,trades,reds,logs,pub]=await Promise.all([safe(FB.getUser(uid)),safe(FB.isBanned(uid)),safe(FB.isAdmin(uid)),safe(FB.isTeacher2(uid)),safe(FB.trades(uid)),safe(FB.redemptionsOf(uid)),safe(FB.getLogs(uid)),safe(FB.publicSets())]);
+  if(u===undefined&&logs===undefined) return out.innerHTML=`<p class="small">Couldn't load ${esc(who.name)}'s account. Publish the newest Firebase rules, then try again.</p>`;
+  PL={uid,name:who.name,logs:logs||[]};
+  const d=u?normalize(u):null, owned=d?Object.entries(d.owned).filter(([,n])=>n>0):[];
+  const uniq=owned.length, total=owned.reduce((a,[,n])=>a+n,0);
+  const st=d?d.stats||{}:{};
+  const banTxt=ban?(ban.until&&ban.until<=nowMs()?"ban ended":`<b style="color:#dc2626">BANNED</b> ${ban.until?"until "+esc(fmtWhen(ban.until)):"forever"} — ${esc(ban.why||"")}`):"not banned";
+  const myPub=(pub||[]).filter(p=>p.uid===uid);
+  out.innerHTML=`<div class="card" style="margin-top:10px;padding:14px;background:#fff">
+    <div class="row" style="justify-content:flex-start;gap:12px;align-items:center">${d?rookSVG(d.equipped,56):""}<div><h2 style="margin:0">${esc(who.name)}</h2>
+      <div class="small">${adm?`<span class="badge" style="background:#ede9fe">ADMIN</span> `:""}${tch?`<span class="badge" style="background:#dbeafe">TEACHER</span> `:""}${d&&d.title?`“${esc(d.title)}” · `:""}${banTxt}</div>
+      <div class="muted small">Account made ${esc(fmtWhen(who.created))}${who.created?"":" (before sign-up dates were saved)"} · ID ${esc(uid.slice(0,8))}…</div></div></div>
+    ${d?`<div class="small" style="margin-top:10px;line-height:1.7">🪙 <b>${d.tokens}</b> tokens · 🏰 <b>${uniq}</b> different Rooks (${total} total) · 🎮 ${st.games||0} games · ✅ ${st.correct||0} right · 🏆 ${st.wins||0} wins · 📦 ${st.boxes||0} boxes · 🔁 ${st.trades||0} trades · ✏️ ${(d.sets||[]).length} sets made${myPub.length?` (${myPub.length} public)`:""}</div>
+      <details style="margin-top:6px"><summary class="small"><b>Rooks they own</b></summary><div class="small" style="margin-top:6px">${owned.sort((a,b)=>a[0].localeCompare(b[0])).map(([k,n])=>`${esc(k)}${n>1?" ×"+n:""}`).join(", ")||"none"}</div></details>
+      ${(d.sets||[]).length?`<details><summary class="small"><b>Question sets</b></summary><div class="small" style="margin-top:6px">${d.sets.map(x=>`${esc(x.emoji||"")} ${esc(x.title)} (${(x.qs||[]).length} q${x.ai?", ✨ AI":""}${myPub.some(p=>p.title===x.title)?", public":""})`).join("<br>")}</div></details>`:""}`
+      :`<p class="small">No saved game data.</p>`}
+    <details ${trades&&trades.length?"":""}><summary class="small"><b>Trades (${trades?trades.length:"?"})</b></summary><div class="small" style="margin-top:6px">${(trades||[]).map(t=>`${esc(fmtWhen(t.t))} — ${t.from===uid?`gave <b>${esc(t.give)}</b> to ${esc(t.toName)}`:`${esc(t.fromName)} offered <b>${esc(t.give)}</b>`}${t.want?` for <b>${esc(t.want)}</b>`:""} · <i>${esc(t.status)}</i>`).join("<br>")||"none"}</div></details>
+    <details><summary class="small"><b>Gift codes used (${reds?reds.length:"?"})</b></summary><div class="small" style="margin-top:6px">${(reds||[]).sort((a,b)=>b.at-a.at).map(r=>`${esc(r.code)} — ${esc(fmtWhen(r.at))}`).join("<br>")||"none"}</div></details>
+    <h3 style="margin:14px 0 6px">📜 History</h3>
+    <div id="pl_log">${PL.logs.length?PL.logs.map(logText).join(""):`<p class="muted small">Nothing logged yet.</p>`}</div>
+    <div id="pl_more">${PL.logs.length>=60?`<button class="btn small" onclick="plMore()">Load older</button>`:""}</div>
+    <p class="muted small">The history log started on Dec 8, 2026. Anything before that only shows in the totals, trades and gift codes above.</p></div>`;
+}
+async function plMore(){
+  if(!PL||!PL.logs.length) return; const last=PL.logs[PL.logs.length-1].at; let more=[];
+  try{ more=await FB.getLogs(PL.uid,last); }catch(e){ return toast("Couldn't load more"); }
+  PL.logs=PL.logs.concat(more); document.getElementById("pl_log").insertAdjacentHTML("beforeend",more.map(logText).join(""));
+  document.getElementById("pl_more").innerHTML=more.length>=60?`<button class="btn small" onclick="plMore()">Load older</button>`:`<p class="muted small">That's everything.</p>`;
+}
 // ---- admin password lock ----
 let ADM_LOCK, MAIN_ADMIN=false, ADM_TRIES=0, ADM_WAIT=0;
 async function pwHash(salt,pw){ const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(salt+":"+pw)); return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join(""); }
@@ -4586,6 +4684,9 @@ function adminPanel(){
   if(!ADMIN) return go("home");
   app.innerHTML=`<div class="card fade"><div class="row" style="justify-content:space-between;align-items:center"><h1>🛡️ Admin</h1>${ADM_LOCK?`<button class="btn small" onclick="admLock()">🔒 Lock</button>`:""}</div>
     ${adminPwHTML()}
+    <div class="prefs"><b>🔎 Player lookup</b> <span class="muted small">Type a username to see their whole account and history.</span>
+      <div class="tform" style="grid-template-columns:1fr auto"><input id="pl_user" placeholder="Username" maxlength="15" onkeydown="if(event.key==='Enter')playerLookup()"><button class="btn red small" onclick="playerLookup()">Look up</button></div>
+      <div id="pl_out"></div></div>
     ${adminGiftsHTML()}
     ${adminScheduleHTML()}
     <div class="prefs"><b>🚫 Banned players</b><div class="tform" style="grid-template-columns:1fr auto"><input id="b_user" placeholder="Ban a username" maxlength="15"><button class="btn red small" onclick="banByName()">Ban</button></div><div id="bans"><p class="muted small">Loading…</p></div></div>
