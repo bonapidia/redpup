@@ -43,6 +43,7 @@ window.FIREBASE_CONFIG = {
 // Shown to players who need help (forgot password, etc.). Put your support email between the quotes.
 window.SUPPORT_EMAIL = "redpupoff@outlook.com";
 // Your Cloudflare Worker address for admin password resets (the yellow dot). Paste it between the quotes.
+if("serviceWorker" in navigator && location.protocol==="https:") addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}));
 window.RESET_URL = "https://redpup-reset.neilboyapati.workers.dev/";
 </script>
 
@@ -923,7 +924,7 @@ function adoptRemote(d){
 // ---- lifetime activity log (admins can read it in Player lookup) ----
 let LOG_BASE=null, LOG_WHY=[], LOG_BUSY=false;
 function logSnap(x){ return x?{tok:x.tokens||0,owned:{...(x.owned||{})},stats:{...(x.stats||{})},sets:(x.sets||[]).map(t=>t.title),eq:x.equipped||"",title:x.title||""}:null; }
-function logWhy(t){ if(MODE!=="fb") return; t=String(t).slice(0,120); const l=LOG_WHY[LOG_WHY.length-1]; if(l&&l.w===t&&/^Went to/.test(t)) return; LOG_WHY.push({t:Date.now()+(typeof CLOCK_OFF==="number"?CLOCK_OFF:0),w:t}); if(LOG_WHY.length>80) LOG_WHY.shift(); }
+function logWhy(t){ if(MODE==="offline"&&/^Played/.test(String(t))){ LOG_WHY_OFF.push({t:Date.now(),w:String(t).replace(/ solo /," solo (offline) ").slice(0,120)}); return; } if(MODE!=="fb") return; t=String(t).slice(0,120); const l=LOG_WHY[LOG_WHY.length-1]; if(l&&l.w===t&&/^Went to/.test(t)) return; LOG_WHY.push({t:Date.now()+(typeof CLOCK_OFF==="number"?CLOCK_OFF:0),w:t}); if(LOG_WHY.length>80) LOG_WHY.shift(); }
 const PAGE_NAME={home:"Home",play:"Play",market:"Market",rooks:"Rooks",trade:"Trade",create:"Create",join:"Join a game",host:"Host a game",hall:"Hall of Fame",admin:"Admin",news:"News"};
 let LAST_PAGE="";
 function logGame(how,earned,extra){ if(!G||!G.set) return; const m=(MODES.find(x=>x.id===G.mode)||{}).name||G.mode;
@@ -954,11 +955,13 @@ setInterval(()=>flushLog(),20000);
 addEventListener("pagehide",()=>flushLog());
 function save(){
   document.getElementById("tok").textContent=S?S.tokens:0;
+  if(MODE==="offline"){ offSave(); return; }
   if(MODE==="guest"){ try{localStorage.setItem("redpup_guest",JSON.stringify(S));}catch(e){} }
   else if(MODE==="fb"&&LOADED){ checkAch(); backup(true); clearTimeout(saveT); saveT=setTimeout(writeNow,800); }
 }
 let LOADN=0;
 function boot(){ if(booted) return; booted=true;
+  if(!navigator.onLine&&offPack()) return offlineStart();
   if(window.FB && !FB_OFF){
     FB.onAuth(async u=>{
       if(SIGNING_UP) return;
@@ -984,7 +987,7 @@ function boot(){ if(booted) return; booted=true;
         if(needSave||!S.rev) await within(writeNow(),8000);
         startUserWatch();
         FB.ensureUsername(UID,S.name).catch(()=>{});
-        await afterLogin(); settleTrades(true); offerGuestMerge(); checkTestLink(); }
+        await afterLogin(); setTimeout(claimOffline,1200); settleTrades(true); offerGuestMerge(); checkTestLink(); }
       else loginScreen();
     });
   } else loginScreen();
@@ -1012,7 +1015,7 @@ function loadError(){
   document.body.classList.add("out");
   app.innerHTML=`<div class="login card pop"><div style="font-size:60px">📡</div><h2>Couldn't load your progress</h2>
     <p>Your Rooks and tokens are safe — RedPup just couldn't reach the server. Check your internet and try again.</p>
-    <button class="btn red big" onclick="location.reload()">Try again</button></div>`;
+    <button class="btn red big" onclick="location.reload()">Try again</button>${offPack()?`<br><br><button class="btn big" onclick="offlineStart()">📴 Play offline: ${esc(offPack().set.title)}</button>`:""}</div>`;
 }
 function startUserWatch(){
   if(unsubUser) unsubUser();
@@ -1040,6 +1043,7 @@ function loginScreen(tab="in"){
   MODE=null; S=null; TEACHER=false; leaveLive(); document.body.classList.add("out"); closeModal();
   app.innerHTML=`<div class="login card pop">
     <img class="brand" src="${LOGO_LIGHT}" alt="RedPup — Outsmart, Outplay, Outscore">
+    ${FB_OFF&&offPack()?`<button class="btn big" style="width:100%;margin-bottom:10px" onclick="offlineStart()">📴 Play offline: ${esc(offPack().set.title)}</button>`:""}
     ${FB_OFF?`<p class="note">Can't connect to RedPup right now${window.FB_ERROR?" ("+esc(window.FB_ERROR)+")":""}. Check your internet, then try again.</p><button class="btn red big" onclick="location.reload()">Try again</button>`:`
     ${giftBanner()}
     <div class="tabs"><button class="${tab==="in"?"on":""}" onclick="loginScreen('in')">Log in</button><button class="${tab==="up"?"on":""}" onclick="loginScreen('up')">Sign up</button></div>
@@ -1268,6 +1272,7 @@ async function doLinkGoogle(){
 }
 let TEACHER=false;
 function renderNav(){
+  if(MODE==="offline"){ document.getElementById("nav").innerHTML=`<button data-g="play" onclick="go('play')">▶ Play offline</button>`; return; }
   if(accessMode()==="school"){ document.getElementById("nav").innerHTML=`<button data-g="home" onclick="go('home')">🏫 Class games</button><button data-g="play" onclick="go('play')">▶ Solo</button>`+(ADMIN?`<button data-g="admin" onclick="go('admin')">🛡️ Admin</button>`:""); return; }
   document.getElementById("nav").innerHTML=`<button data-g="home" onclick="go('home')">🏠 Home</button>`+(TEACHER?`<button data-g="host" onclick="go('host')">🎤 Host</button><button data-g="play" onclick="go('play')">▶ Play</button>`:`<button data-g="play" onclick="go(accessMode()==='all'?'join':'play')">▶ Play</button>`)+
     `<button data-g="create" onclick="go('create')">✏️ Create</button><button data-g="rooks" onclick="go('rooks')">🏰 Rooks</button><button data-g="trade" onclick="go('trade')">🔁 Trade</button><button data-g="hall" onclick="go('hall')">🏆 Hall</button>`+
@@ -1619,7 +1624,7 @@ function addDayOff(){
 }
 function delDayOff(f,t){ SCHED.off=(SCHED.off||[]).filter(o=>!(o.from===f&&(o.to||"")===t)); saveSchedule(); }
 
-function go(p,arg){ if(!S) return; if(p==="create"||p==="play") checkSetBans(); if(p!==LAST_PAGE){ LAST_PAGE=p; logWhy("Went to "+(PAGE_NAME[p]||p)); } stopTimers(); G=null; leaveLive(); closeModal(); Music.stop();
+function go(p,arg){ if(!S) return; if(MODE==="offline"&&p!=="play") p="play"; if(p==="create"||p==="play") checkSetBans(); if(p!==LAST_PAGE){ LAST_PAGE=p; logWhy("Went to "+(PAGE_NAME[p]||p)); } stopTimers(); G=null; leaveLive(); closeModal(); Music.stop();
   { const am=accessMode(); if(am!==ACCESS){ ACCESS=am; renderNav(); } if(am==="school"&&p!=="play"&&!(p==="admin"&&ADMIN)){ schoolHome(); navOn("home"); window.scrollTo(0,0); return; } if(am==="home"&&p==="join") p="play"; }
   ({home,play,market,rooks,trade,create,join,host,hall,admin,news:newsPage})[p](arg); if(!['rooks','market','play','join'].includes(p)) navOn(p==='news'?'':p); window.scrollTo(0,0); }
 
@@ -1649,7 +1654,7 @@ function home(){
 let FILTER={q:"",cat:"All"}, PICK="solo";
 // Community sets: sets players chose to make public. Loaded once per visit (Refresh button reloads).
 let COMMUNITY=null, COMM_LOADING=false;
-function allSets(){ return BUILTIN.concat((S.sets||[]).map(s=>({...s,mine:true})), (COMMUNITY||[]).filter(c=>c.uid!==UID)); }
+function allSets(){ if(MODE==="offline"){ const p=offPack(); return p?[p.set]:[]; } return BUILTIN.concat((S.sets||[]).map(s=>({...s,mine:true})), (COMMUNITY||[]).filter(c=>c.uid!==UID)); }
 const canShare=()=>MODE==="fb"&&!FB_OFF&&!!window.FB&&!!FB.publishSet;
 async function loadCommunity(force){
   if(!canShare()||COMM_LOADING||(COMMUNITY&&!force)) return;
@@ -1692,9 +1697,9 @@ async function sendReport(i,why){
 }
 function play(mode){
   PICK=mode==="host"?"host":"solo";
-  app.innerHTML=`<div class="fade"><div class="playtop"><h1>${PICK==="host"?"🎤 Host: pick a set":"▶ Solo: pick a set"}</h1>
+  app.innerHTML=`<div class="fade">${offlineBar()}<div class="playtop"><h1>${PICK==="host"?"🎤 Host: pick a set":"▶ Solo: pick a set"}</h1>
     <input id="search" placeholder="🔍 Search sets or questions…" value="${esc(FILTER.q)}" oninput="FILTER.q=this.value;renderSets()"></div>
-    <div class="chips">${["All",...CATS.map(c=>c.name),"Mine",...(canShare()?["Community"]:[])].map(c=>`<button class="chip ${FILTER.cat===c?"on":""}" style="--c:${catColor(c)}" onclick="FILTER.cat='${c}';play(PICK)">${catIcon(c)} ${c}</button>`).join("")}</div>
+    <div class="chips" ${MODE==="offline"?'style="display:none"':""}>${["All",...CATS.map(c=>c.name),"Mine",...(canShare()?["Community"]:[])].map(c=>`<button class="chip ${FILTER.cat===c?"on":""}" style="--c:${catColor(c)}" onclick="FILTER.cat='${c}';play(PICK)">${catIcon(c)} ${c}</button>`).join("")}</div>
     <div id="setlist" class="sets"></div></div>`;
   renderSets(); loadCommunity();
 }
@@ -1718,7 +1723,7 @@ function chooseMode(i){
   const s=allSets()[i];
   showModal(`<h2>${esc(s.emoji||"📘")} ${esc(s.title)}</h2><p class="muted">Pick a game mode</p>
     <div class="modes">${MODES.map(m=>`<button class="mode" onclick="startGame(${i},'${m.id}')"><span>${m.ic}</span><b>${m.name}</b><small>${m.desc}</small></button>`).join("")}</div>
-    <button class="btn" onclick="closeModal()">Cancel</button>`);
+    <div class="row">${MODE==="fb"?(()=>{ const p=offPack(); const has=p&&p.uid===UID&&p.set.title===s.title; return `<button class="btn" onclick="downloadSet(${i})" ${has?"disabled":""}>${has?"✅ Downloaded for offline":"📥 Download for offline"}</button>`; })():""}<button class="btn" onclick="closeModal()">Cancel</button></div>`);
 }
 
 // ====================================================================
@@ -5014,6 +5019,53 @@ function create(){
   <button class="btn red" onclick="saveSet()">💾 Save Set</button></div>
   ${S.sets.length?`<h2 style="margin-top:22px">Your Sets</h2>${S.sets.map((s,i)=>`<div class="mine-set"><b>${esc(s.emoji)} ${esc(s.title)} <span class="muted small">${esc(s.cat)} · ${s.qs.length} Qs · ${s.pub?"🌍 Public":"🔒 Private"}</span></b>
     <div class="row">${canShare()?`<button class="btn small" onclick="setPublic(${i},${!s.pub})">${s.pub?"🔒 Make private":"🌍 Make public"}</button>`:""}${TEACHER?`<button class="btn red small" onclick="hostSetup(${BUILTIN.length+i})">🎤 Host</button>`:""}<button class="btn small" onclick="chooseMode(${BUILTIN.length+i})">▶ Play</button><button class="btn small" onclick="delSet(${i})">Delete</button></div></div>`).join("")}`:""}</div>`;
+}
+// ---- offline play: one downloaded set, tokens saved on this device until you're back online ----
+const OFF_PACK="rp_off_pack", OFF_BANK="rp_off_bank", OFF_MAX_GAMES=30;
+function offPack(){ try{ const p=JSON.parse(localStorage.getItem(OFF_PACK)||"null"); return p&&p.set&&p.set.qs&&p.set.qs.length?p:null; }catch(e){ return null; } }
+function offBank(){ try{ return JSON.parse(localStorage.getItem(OFF_BANK)||"null"); }catch(e){ return null; } }
+async function downloadSet(i){
+  const src=allSets()[i]; if(!src) return; const set=JSON.parse(JSON.stringify({title:src.title,emoji:src.emoji||"📘",cat:src.cat||"Other",qs:src.qs}));
+  toast("📥 Downloading…");
+  for(const q of set.qs){ if(q.img&&q.img.startsWith("img:")){ const d=await within(loadImg(q.img.slice(4)),8000,null); if(d) q.img=d; else delete q.img; } }
+  const old=offPack();
+  try{ localStorage.setItem(OFF_PACK,JSON.stringify({uid:UID,name:NAME(),rook:S.equipped,set,at:Date.now()})); }
+  catch(e){ return toast("Not enough space on this device for that set (too many pictures)"); }
+  logWhy(`Downloaded “${set.title}” for offline`);
+  closeModal(); toast(old&&old.set.title!==set.title?`📥 “${set.title}” is your offline set now (replaced “${old.set.title}”)`:`📥 “${set.title}” saved for offline play!`,"good");
+}
+function offlineStart(){
+  const p=offPack(); if(!p) return loginScreen();
+  const b=offBank(); const bank=b&&b.uid===p.uid?b:{uid:p.uid,name:p.name,tokens:0,games:0,correct:0,wins:0,games_log:[]};
+  MODE="offline"; UID=null; ADMIN=false; TEACHER=false; document.body.classList.remove("out");
+  S=normalize({name:p.name,tokens:bank.tokens,owned:{[p.rook]:1},equipped:p.rook,sets:[],stats:{games:bank.games,correct:bank.correct,wins:bank.wins}});
+  OFF_START={...S.stats}; FILTER.cat="All"; FILTER.q="";
+  renderNav(); document.getElementById("tok").textContent=S.tokens; go("play");
+}
+let OFF_START=null;
+function offSave(){
+  const p=offPack(); if(!p||!S) return; const b=offBank(); const prev=b&&b.uid===p.uid?b:{games_log:[]};
+  const bank={uid:p.uid,name:p.name,tokens:Math.max(0,S.tokens),games:st("games"),correct:st("correct"),wins:st("wins"),games_log:(prev.games_log||[]).concat(LOG_WHY_OFF.splice(0)).slice(-60),at:Date.now()};
+  try{ localStorage.setItem(OFF_BANK,JSON.stringify(bank)); }catch(e){}
+}
+const LOG_WHY_OFF=[];
+function offlineBar(){ return MODE==="offline"?`<p class="note">📴 <b>Offline mode.</b> You can play “${esc((offPack()||{set:{}}).set.title||"")}” solo. Tokens you earn (🪙 ${S?S.tokens:0}) are saved on this device — log in when you have internet to claim them. <a href="#" onclick="location.reload();return false">Back online? Tap here.</a></p>`:""; }
+async function claimOffline(){
+  const b=offBank(); if(MODE!=="fb"||!S||!b||b.uid!==UID) return;
+  if(!(b.tokens>0||b.games>0)){ localStorage.removeItem(OFF_BANK); return; }
+  const p=offPack(), q=(p&&p.set.qs.length)||10, games=Math.min(OFF_MAX_GAMES,b.games||0);
+  const tokens=Math.min(Math.floor(b.tokens||0), games*(2*q+20));
+  showModal(`<div style="font-size:54px">📴➡️🌐</div><h2>Welcome back!</h2><p>While you were offline you played <b>${games}</b> game${games===1?"":"s"} and earned <b>🪙 ${tokens}</b> tokens.</p><br>
+    <button class="btn red big" onclick="claimOfflineNow()">Claim 🪙 ${tokens}</button>`);
+}
+function claimOfflineNow(){
+  const b=offBank(); if(!b||b.uid!==UID||!S) return closeModal();
+  const p=offPack(), q=(p&&p.set.qs.length)||10, games=Math.min(OFF_MAX_GAMES,b.games||0), tokens=Math.min(Math.floor(b.tokens||0), games*(2*q+20));
+  localStorage.removeItem(OFF_BANK);
+  (b.games_log||[]).forEach(w=>LOG_WHY.push(w));
+  logWhy(`Claimed ${tokens} offline tokens from ${games} offline game${games===1?"":"s"}`);
+  S.tokens+=tokens; addStat("games",games); addStat("correct",Math.min(b.correct||0,games*200)); addStat("wins",Math.min(b.wins||0,games));
+  save(); closeModal(); confetti(); toast(`+🪙 ${tokens} claimed!`,"good");
 }
 // ---- sets removed by an admin ----
 let MY_SET_BANS=[], SB_AT=0;
