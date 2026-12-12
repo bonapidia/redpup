@@ -4953,6 +4953,21 @@ function delAns(i,j){ const q=draft.qs[i]; if(q.a.length<=2) return;
   if(!(q.c||[]).includes(j)&&q.a.length-1-(q.c||[]).length<1) return toast("You can't delete the only wrong answer"); q.a.splice(j,1); q.c=(q.c||[0]).filter(x=>x!==j).map(x=>x>j?x-1:x); create(); }
 // ---------- ✨ AI set maker (runs on the RedPup helper, see reset-worker.js) ----------
 let AI_BUSY=false;
+// ---- import a set from a code (RPSET1:...) ----
+function importModal(){
+  showModal(`<div style="font-size:48px">📥</div><h2>Import a set</h2><p class="muted small">Paste a RedPup set code. You'll see the questions before you save.</p>
+    <textarea id="imp_code" rows="5" placeholder="RPSET1:..." style="width:100%;font-family:monospace;font-size:12px;margin:8px 0"></textarea>
+    <div class="row"><button class="btn red" onclick="importNow()">Import</button><button class="btn" onclick="closeModal()">Cancel</button></div>`);
+}
+function importNow(){
+  const raw=(document.getElementById("imp_code").value||"").trim().replace(/\s+/g,"");
+  let st=null;
+  try{ if(!raw.startsWith("RPSET1:")) throw 0; const bin=atob(raw.slice(7)); st=JSON.parse(new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0)))); }catch(e){ return toast("That code doesn't look right — copy the whole thing"); }
+  const qs=(st.qs||[]).filter(q=>q&&typeof q.q==="string"&&Array.isArray(q.a)&&q.a.length>=2).slice(0,100).map(q=>({q:String(q.q).slice(0,200),a:q.a.slice(0,4).map(x=>String(x).slice(0,80)),c:Array.isArray(q.c)&&q.c.length?q.c.filter(n=>n<Math.min(4,q.a.length)):[0]}));
+  if(!qs.length) return toast("No questions found in that code");
+  draft={title:String(st.title||"Imported set").slice(0,40),emoji:String(st.emoji||"📘").slice(0,8),cat:CATS.some(c=>c.name===st.cat)?st.cat:"Other",qs};
+  closeModal(); create(); toast(`📥 ${qs.length} questions loaded — check them, then press Save`,"good");
+}
 function aiModal(){
   const max=TEACHER?50:10, opts=[5,10,15,20,30,40,50].filter(n=>n<=max);
   showModal(`<div style="font-size:48px">✨</div><h2>Make a set with AI</h2>
@@ -4999,7 +5014,7 @@ function create(){
   draft=draft||{title:"",emoji:"📘",cat:"Other",qs:[blankQ()]};
   draft.qs.forEach(q=>{ if(!q.c) q.c=[0]; });
   app.innerHTML=`<div class="card fade"><div class="row" style="justify-content:space-between;align-items:center"><h1>✏️ Create a Set</h1>
-    ${window.AI_ON&&MODE==="fb"&&window.FB&&FB.idToken?`<button class="btn aibtn" onclick="aiModal()">✨ Make a set with AI</button>`:""}</div>
+    <div class="row" style="gap:8px">${window.AI_ON&&MODE==="fb"&&window.FB&&FB.idToken?`<button class="btn aibtn" onclick="aiModal()">✨ Make a set with AI</button>`:""}<button class="btn" onclick="importModal()">📥 Import set</button></div></div>
   ${draft.ai?`<div class="aiwarn">✨ <b>Made with AI.</b> AI can make mistakes, so read every question and answer and fix anything wrong before you save.</div>`:""}
   <div style="display:grid;grid-template-columns:70px 1fr 170px;gap:8px;margin-bottom:12px">
     <input value="${esc(draft.emoji)}" oninput="draft.emoji=this.value" maxlength="2" title="Emoji">
